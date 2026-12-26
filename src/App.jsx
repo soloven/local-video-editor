@@ -22,9 +22,13 @@ import {
   probeVideoInBrowser,
 } from './services/mediaProbe.js';
 import {
+  clamp,
   computeVideoTimeline,
+  deleteRangeClips,
   findSegmentAtTime,
   generateId,
+  keepRangeClips,
+  splitRangeClips,
 } from './utils/timeUtils.js';
 
 export default function App() {
@@ -44,6 +48,8 @@ export default function App() {
 
   const [playhead, setPlayhead] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [selectionRange, setSelectionRange] = useState(null); // { start, end }
+  const [playRangeOnly, setPlayRangeOnly] = useState(false);
   const [aspectRatio, setAspectRatio] = useState('original');
   const [fitMode, setFitMode] = useState('contain');
   const [masterMuted, setMasterMuted] = useState(false);
@@ -121,12 +127,36 @@ export default function App() {
     [videoClips]
   );
 
-  // 刪除素材時確保播放頭不超過總長度
+  // 刪除素材時確保播放頭與選取區間不超過總長度
   useEffect(() => {
     if (playhead > totalDuration) {
       setPlayhead(totalDuration);
     }
-  }, [totalDuration, playhead]);
+    if (totalDuration <= 0.2) {
+      setSelectionRange(null);
+      setPlayRangeOnly(false);
+    } else if (selectionRange) {
+      const clampedStart = clamp(selectionRange.start, 0, Math.max(0, totalDuration - 0.2));
+      const clampedEnd = clamp(selectionRange.end, clampedStart + 0.2, totalDuration);
+      if (clampedEnd - clampedStart < 0.19) {
+        setSelectionRange(null);
+      } else if (
+        Math.abs(clampedStart - selectionRange.start) > 0.001 ||
+        Math.abs(clampedEnd - selectionRange.end) > 0.001
+      ) {
+        setSelectionRange({ start: clampedStart, end: clampedEnd });
+      }
+    }
+  }, [totalDuration, playhead, selectionRange]);
+
+  // 播放區間模式下，抵達終點自動暫停
+  useEffect(() => {
+    if (playRangeOnly && isPlaying && selectionRange && playhead >= selectionRange.end - 0.02) {
+      setPlayhead(selectionRange.end);
+      setIsPlaying(false);
+      setPlayRangeOnly(false);
+    }
+  }, [playRangeOnly, isPlaying, selectionRange, playhead]);
 
   // 新增素材至時間軸
   const handleAddToTimeline = useCallback(
@@ -637,6 +667,98 @@ export default function App() {
     setSelectedItem(null);
   }, [selectedItem]);
 
+  // ===== 區間選取（起點～終點）操作 =====
+  const handleToggleRange = useCallback(() => {
+    if (totalDuration < 0.3) {
+      showNotice('請先加入至少一段影片才能選取區間。', 'info');
+      return;
+    }
+    if (selectionRange) {
+      setSelectionRange(null);
+      setPlayRangeOnly(false);
+      return;
+    }
+    const defaultLen = Math.min(4, Math.max(1, totalDuration * 0.4));
+    const start = clamp(playhead, 0, Math.max(0, totalDuration - Math.min(defaultLen, totalDuration)));
+    const end = clamp(start + defaultLen, Math.min(totalDuration, start + 0.2), totalDuration);
+    setSelectionRange({ start, end });
+    setPlayhead(start);
+  }, [totalDuration, selectionRange, playhead, showNotice]);
+
+  const handleSetRangeIn = useCallback(() => {
+    if (totalDuration < 0.3) return;
+    const t = clamp(playhead, 0, Math.max(0, totalDuration - 0.2));
+    setSelectionRange((prev) => {
+      if (!prev) {
+        return { start: t, end: Math.min(totalDuration, t + Math.min(3, totalDuration - t)) };
+      }
+      const nextEnd = prev.end <= t + 0.2 ? Math.min(totalDuration, t + 0.2) : prev.end;
+      return { start: t, end: nextEnd };
+    });
+  }, [totalDuration, playhead]);
+
+  const handleSetRangeOut = useCallback(() => {
+    if (totalDuration < 0.3) return;
+    const t = clamp(playhead, 0.2, totalDuration);
+    setSelectionRange((prev) => {
+      if (!prev) {
+        return { start: Math.max(0, t - Math.min(3, t)), end: t };
+      }
+      const nextStart = prev.start >= t - 0.2 ? Math.max(0, t - 0.2) : prev.start;
+      return { start: nextStart, end: t };
+    });
+  }, [totalDuration, playhead]);
+
+  const handlePlayRange = useCallback(() => {
+    if (!selectionRange) return;
+    setPlayhead(selectionRange.start);
+    setPlayRangeOnly(true);
+    setIsPlaying(true);
+  }, [selectionRange]);
+
+  const handleKeepRange = useCallback(() => {
+    if (!selectionRange) return;
+    const nextClips = keepRangeClips(segments, selectionRange.start, selectionRange.end);
+    if (!nextClips.length) {
+      showNotice('選取區間內沒有有效的影片內容。', 'error');
+      return;
+    }
+    setVideoClips(nextClips);
+    setSelectedItem({ type: 'video', id: nextClips[0].id });
+    setPlayhead(0);
+    setPlayRangeOnly(false);
+    setSelectionRange(null);
+    showNotice('已保留選取區間並裁剪前後內容！', 'success');
+  }, [selectionRange, segments, showNotice]);
+
+  const handleDeleteRange = useCallback(() => {
+    if (!selectionRange) return;
+    const nextClips = deleteRangeClips(segments, selectionRange.start, selectionRange.end);
+    if (!nextClips.length) {
+      showNotice('不能刪除整支影片，請縮短選取區間後再試。', 'info');
+      return;
+    }
+    setVideoClips(nextClips);
+    setSelectedItem(null);
+    setPlayhead(Math.min(selectionRange.start, Math.max(0, totalDuration - (selectionRange.end - selectionRange.start))));
+    setPlayRangeOnly(false);
+    setSelectionRange(null);
+    showNotice('已刪除選取區間並自動接起前後片段！', 'success');
+  }, [selectionRange, segments, totalDuration, showNotice]);
+
+  const handleSplitRange = useCallback(() => {
+    if (!selectionRange) return;
+    const nextClips = splitRangeClips(segments, selectionRange.start, selectionRange.end);
+    if (nextClips.length === segments.length) {
+      showNotice('區間起終點已與片段邊界重疊，無需額外分割。', 'info');
+      return;
+    }
+    setVideoClips(nextClips);
+    setPlayRangeOnly(false);
+    setSelectionRange(null);
+    showNotice('已於起點與終點切出選取區間！', 'success');
+  }, [selectionRange, segments, showNotice]);
+
   // 全域鍵盤快捷鍵（輸入框內不觸發）
   useEffect(() => {
     const handleKeyDown = (e) => {
@@ -649,6 +771,7 @@ export default function App() {
       if (e.code === 'Space') {
         e.preventDefault();
         if (totalDuration > 0) {
+          setPlayRangeOnly(false);
           if (!isPlaying && playhead >= totalDuration - 0.05) {
             setPlayhead(0);
           }
@@ -660,6 +783,15 @@ export default function App() {
       } else if (e.key === 'm' || e.key === 'M') {
         e.preventDefault();
         handleMergeAdjacent();
+      } else if (e.key === 'r' || e.key === 'R') {
+        e.preventDefault();
+        handleToggleRange();
+      } else if (e.key === 'i' || e.key === 'I') {
+        e.preventDefault();
+        handleSetRangeIn();
+      } else if (e.key === 'o' || e.key === 'O') {
+        e.preventDefault();
+        handleSetRangeOut();
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         if (selectedItem) {
           e.preventDefault();
@@ -678,6 +810,9 @@ export default function App() {
     selectedItem,
     handleSplitAtPlayhead,
     handleMergeAdjacent,
+    handleToggleRange,
+    handleSetRangeIn,
+    handleSetRangeOut,
     handleDeleteSelected,
   ]);
 
@@ -793,6 +928,13 @@ export default function App() {
         onMergePair={(leftIdx, rightIdx) => handleMergeVideoClips(leftIdx, rightIdx)}
         isMerging={isMerging}
         onDeleteSelected={handleDeleteSelected}
+        selectionRange={selectionRange}
+        setSelectionRange={setSelectionRange}
+        onToggleRange={handleToggleRange}
+        onPlayRange={handlePlayRange}
+        onKeepRange={handleKeepRange}
+        onDeleteRange={handleDeleteRange}
+        onSplitRange={handleSplitRange}
         onAddSubtitle={handleAddSubtitle}
         onUpdateVideoClip={handleUpdateVideoClip}
         onReorderVideoClips={handleReorderVideoClips}

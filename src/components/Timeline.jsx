@@ -11,6 +11,10 @@ import {
   Link2,
   Layers,
   Loader2,
+  SlidersHorizontal,
+  Play,
+  Crop,
+  X,
 } from 'lucide-react';
 import { clamp, formatTime, hasCustomFilters } from '../utils/timeUtils.js';
 
@@ -31,6 +35,13 @@ export default function Timeline({
   onMergePair,
   isMerging,
   onDeleteSelected,
+  selectionRange,
+  setSelectionRange,
+  onToggleRange,
+  onPlayRange,
+  onKeepRange,
+  onDeleteRange,
+  onSplitRange,
   onAddSubtitle,
   onUpdateVideoClip,
   onReorderVideoClips,
@@ -142,6 +153,29 @@ export default function Timeline({
           state.sourceDuration
         );
         onUpdateAudioClip(state.id, { trimEnd: nextEnd });
+        return;
+      }
+
+      if (state.mode === 'range-start') {
+        const nextStart = clamp(state.origStart + deltaSec, 0, state.origEnd - 0.2);
+        setSelectionRange({ start: nextStart, end: state.origEnd });
+        setPlayhead(nextStart);
+        return;
+      }
+
+      if (state.mode === 'range-end') {
+        const nextEnd = clamp(state.origEnd + deltaSec, state.origStart + 0.2, totalDuration);
+        setSelectionRange({ start: state.origStart, end: nextEnd });
+        setPlayhead(nextEnd);
+        return;
+      }
+
+      if (state.mode === 'range-move') {
+        const dur = state.origEnd - state.origStart;
+        const maxStart = Math.max(0, totalDuration - dur);
+        const nextStart = clamp(state.origStart + deltaSec, 0, maxStart);
+        setSelectionRange({ start: nextStart, end: nextStart + dur });
+        setPlayhead(nextStart);
       }
     };
 
@@ -162,6 +196,7 @@ export default function Timeline({
     zoom,
     totalDuration,
     setPlayhead,
+    setSelectionRange,
     onUpdateVideoClip,
     onUpdateSubtitle,
     onUpdateAudioClip,
@@ -212,10 +247,31 @@ export default function Timeline({
   };
 
   return (
-    <section className="h-64 shrink-0 border-t border-zinc-800 bg-zinc-900 flex flex-col select-none">
+    <section
+      className={`${
+        selectionRange ? 'h-72' : 'h-64'
+      } shrink-0 border-t border-zinc-800 bg-zinc-900 flex flex-col select-none transition-[height] duration-150`}
+    >
       {/* 時間軸工具列 */}
-      <div className="h-10 shrink-0 px-3 border-b border-zinc-800 bg-zinc-900/95 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5">
+      <div className="h-10 shrink-0 px-3 border-b border-zinc-800 bg-zinc-900/95 flex items-center justify-between gap-3 overflow-x-auto">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={onToggleRange}
+            disabled={totalDuration < 0.3 || isMerging}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap ${
+              selectionRange
+                ? 'bg-cyan-500 text-zinc-950 font-semibold shadow cursor-pointer'
+                : totalDuration >= 0.3 && !isMerging
+                ? 'bg-zinc-800 hover:bg-cyan-500/20 text-cyan-200 border border-cyan-500/35 cursor-pointer'
+                : 'bg-zinc-800/40 text-zinc-600 cursor-not-allowed'
+            }`}
+            title="開啟或關閉起終點區間選取區塊 (R)"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>選取區間</span>
+          </button>
+
           <button
             type="button"
             onClick={onSplitAtPlayhead}
@@ -320,6 +376,100 @@ export default function Timeline({
           </button>
         </div>
       </div>
+
+      {/* 區間選取快捷操作列（開啟時顯示） */}
+      {selectionRange && (
+        <div className="h-9 shrink-0 px-3 border-b border-cyan-500/30 bg-cyan-950/35 flex items-center justify-between gap-3 overflow-x-auto text-xs">
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-cyan-300 font-semibold whitespace-nowrap">選取區間</span>
+            <label className="inline-flex items-center gap-1 text-[11px] text-zinc-300">
+              <span className="text-cyan-400">起</span>
+              <input
+                type="number"
+                step="0.1"
+                min="0"
+                max={Math.max(0, selectionRange.end - 0.2).toFixed(2)}
+                value={Number(selectionRange.start.toFixed(2))}
+                onChange={(e) => {
+                  const val = parseFloat(e.target.value);
+                  if (Number.isFinite(val)) {
+                    const nextStart = clamp(val, 0, selectionRange.end - 0.2);
+                    setSelectionRange({ start: nextStart, end: selectionRange.end });
+                    setPlayhead(nextStart);
+                  }
+                }}
+                className="w-16 bg-zinc-950 border border-cyan-500/40 rounded px-1.5 py-0.5 text-[11px] font-mono text-zinc-100 focus:outline-none focus:border-cyan-400"
+              />
+            </label>
+            <span className="text-zinc-500">～</span>
+            <label className="inline-flex items-center gap-1 text-[11px] text-zinc-300">
+              <span className="text-cyan-400">終</span>
+              <input
+                type="number"
+                step="0.1"
+                min={(selectionRange.start + 0.2).toFixed(2)}
+                max={totalDuration.toFixed(2)}
+                value={Number(selectionRange.end.toFixed(2))}
+                onChange={(e) => {
+                  const val = parseFloat(e.target.value);
+                  if (Number.isFinite(val)) {
+                    const nextEnd = clamp(val, selectionRange.start + 0.2, totalDuration);
+                    setSelectionRange({ start: selectionRange.start, end: nextEnd });
+                    setPlayhead(nextEnd);
+                  }
+                }}
+                className="w-16 bg-zinc-950 border border-cyan-500/40 rounded px-1.5 py-0.5 text-[11px] font-mono text-zinc-100 focus:outline-none focus:border-cyan-400"
+              />
+            </label>
+            <span className="font-mono text-[11px] text-cyan-200 bg-cyan-500/15 px-1.5 py-0.5 rounded border border-cyan-500/30 whitespace-nowrap">
+              長 {formatTime(selectionRange.end - selectionRange.start)}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={onPlayRange}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-[11px] cursor-pointer whitespace-nowrap"
+            >
+              <Play className="w-3 h-3 text-emerald-400" />
+              <span>播放區間</span>
+            </button>
+            <button
+              type="button"
+              onClick={onKeepRange}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-semibold text-[11px] cursor-pointer whitespace-nowrap"
+            >
+              <Crop className="w-3 h-3" />
+              <span>保留區間</span>
+            </button>
+            <button
+              type="button"
+              onClick={onDeleteRange}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-600 text-rose-200 hover:text-white border border-rose-500/40 text-[11px] cursor-pointer whitespace-nowrap"
+            >
+              <Trash2 className="w-3 h-3" />
+              <span>刪除區間</span>
+            </button>
+            <button
+              type="button"
+              onClick={onSplitRange}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] cursor-pointer whitespace-nowrap"
+            >
+              <Scissors className="w-3 h-3 text-indigo-300" />
+              <span>切出此段</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectionRange(null)}
+              className="p-1 rounded text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
+              title="取消選取區間"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 軌道主區域：左側軌頭 + 右側可捲動軌道 */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -663,6 +813,88 @@ export default function Timeline({
                 })
               )}
             </div>
+
+            {/* 區間選取可視化區塊（起點手把、終點手把、中間平移） */}
+            {selectionRange && totalDuration > 0 && (
+              <>
+                {/* 區塊外左側暗幕 */}
+                <div
+                  className="pointer-events-none absolute top-0 bg-black/55 z-[15]"
+                  style={{ left: 0, width: `${Math.max(0, selectionRange.start * zoom)}px`, height: '92px' }}
+                />
+                {/* 區塊外右側暗幕 */}
+                <div
+                  className="pointer-events-none absolute top-0 bg-black/55 z-[15]"
+                  style={{
+                    left: `${selectionRange.end * zoom}px`,
+                    width: `${Math.max(0, (totalDuration - selectionRange.end) * zoom)}px`,
+                    height: '92px',
+                  }}
+                />
+                {/* 可選取區塊外框與互動區 */}
+                <div
+                  className="absolute top-0 border-y-2 border-cyan-400 bg-cyan-400/10 z-[25] pointer-events-none"
+                  style={{
+                    left: `${selectionRange.start * zoom}px`,
+                    width: `${Math.max(12, (selectionRange.end - selectionRange.start) * zoom)}px`,
+                    height: '92px',
+                  }}
+                >
+                  {/* 尺規頂部中間平移握把條 */}
+                  <div
+                    onPointerDown={(e) => {
+                      setIsPlaying(false);
+                      beginDragAction(e, {
+                        mode: 'range-move',
+                        origStart: selectionRange.start,
+                        origEnd: selectionRange.end,
+                      });
+                    }}
+                    className="pointer-events-auto absolute top-0 left-2.5 right-2.5 h-6 bg-cyan-500/80 hover:bg-cyan-400 text-zinc-950 flex items-center justify-center text-[10px] font-mono font-bold cursor-grab active:cursor-grabbing rounded-b shadow overflow-hidden whitespace-nowrap"
+                    title="按住左右平移選取區間（保持長度不變）"
+                    data-testid="range-move-bar"
+                  >
+                    {formatTime(selectionRange.end - selectionRange.start)}
+                  </div>
+
+                  {/* 左側「起點」伸縮手把 */}
+                  <div
+                    onPointerDown={(e) => {
+                      setIsPlaying(false);
+                      beginDragAction(e, {
+                        mode: 'range-start',
+                        origStart: selectionRange.start,
+                        origEnd: selectionRange.end,
+                      });
+                    }}
+                    className="pointer-events-auto absolute top-0 bottom-0 -left-1.5 w-3 bg-cyan-400 hover:bg-white cursor-ew-resize flex flex-col items-center justify-start pt-0.5 rounded-l shadow-md"
+                    title="拖曳調整起點"
+                    data-testid="range-start-handle"
+                  >
+                    <span className="text-[8px] font-bold text-zinc-950 leading-none">起</span>
+                    <div className="w-0.5 h-6 bg-zinc-950/70 rounded-full mt-5" />
+                  </div>
+
+                  {/* 右側「終點」伸縮手把 */}
+                  <div
+                    onPointerDown={(e) => {
+                      setIsPlaying(false);
+                      beginDragAction(e, {
+                        mode: 'range-end',
+                        origStart: selectionRange.start,
+                        origEnd: selectionRange.end,
+                      });
+                    }}
+                    className="pointer-events-auto absolute top-0 bottom-0 -right-1.5 w-3 bg-cyan-400 hover:bg-white cursor-ew-resize flex flex-col items-center justify-start pt-0.5 rounded-r shadow-md"
+                    title="拖曳調整終點"
+                    data-testid="range-end-handle"
+                  >
+                    <span className="text-[8px] font-bold text-zinc-950 leading-none">終</span>
+                    <div className="w-0.5 h-6 bg-zinc-950/70 rounded-full mt-5" />
+                  </div>
+                </div>
+              </>
+            )}
 
             {/* 紅色可拖曳播放頭 */}
             <div

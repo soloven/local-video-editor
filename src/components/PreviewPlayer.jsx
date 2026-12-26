@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Play,
   Pause,
@@ -10,6 +10,9 @@ import {
   Monitor,
   Smartphone,
   Film,
+  Maximize2,
+  Minimize2,
+  Scan,
 } from 'lucide-react';
 import {
   buildCssFilter,
@@ -30,19 +33,67 @@ export default function PreviewPlayer({
   setIsPlaying,
   aspectRatio,
   setAspectRatio,
+  fitMode,
+  setFitMode,
   masterMuted,
   setMasterMuted,
 }) {
   const videoRef = useRef(null);
+  const stageRef = useRef(null);
   const audioRefs = useRef(new Map());
   const playheadRef = useRef(playhead);
   const lastFrameRef = useRef(null);
+  const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
 
   playheadRef.current = playhead;
 
   const activeInfo = findSegmentAtTime(segments, playhead);
   const activeSegment = activeInfo?.segment ?? null;
   const activeMedia = activeSegment ? mediaMap.get(activeSegment.mediaId) : null;
+  const firstMedia = segments.length > 0 ? mediaMap.get(segments[0].mediaId) : null;
+
+  // 追蹤外層預覽區實際可用寬高，確保畫布在任何視窗大小下皆精確等比縮放
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+
+    const update = () => {
+      const style = window.getComputedStyle(el);
+      const padX = parseFloat(style.paddingLeft || '0') + parseFloat(style.paddingRight || '0');
+      const padY = parseFloat(style.paddingTop || '0') + parseFloat(style.paddingBottom || '0');
+      const w = Math.max(0, el.clientWidth - padX);
+      const h = Math.max(0, el.clientHeight - padY);
+      setStageSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+    };
+
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // 計算畫布精確目標比例與像素寬高
+  const refMedia = activeMedia || firstMedia;
+  const targetRatio =
+    aspectRatio === '9:16'
+      ? 9 / 16
+      : aspectRatio === '16:9'
+      ? 16 / 9
+      : refMedia?.width && refMedia?.height
+      ? refMedia.width / refMedia.height
+      : 16 / 9;
+
+  let canvasWidth = 0;
+  let canvasHeight = 0;
+  if (stageSize.width > 0 && stageSize.height > 0) {
+    if (stageSize.width / stageSize.height > targetRatio) {
+      canvasHeight = Math.floor(stageSize.height);
+      canvasWidth = Math.floor(canvasHeight * targetRatio);
+    } else {
+      canvasWidth = Math.floor(stageSize.width);
+      canvasHeight = Math.floor(canvasWidth / targetRatio);
+    }
+  }
 
   // 目前時間點顯示中的字幕
   const visibleSubtitles = subtitles.filter(
@@ -181,60 +232,103 @@ export default function PreviewPlayer({
   return (
     <section className="flex-1 flex flex-col min-w-0 min-h-0 bg-zinc-950">
       {/* 預覽頂部比例切換列 */}
-      <div className="h-10 shrink-0 px-4 border-b border-zinc-800/80 bg-zinc-900/50 flex items-center justify-between">
-        <div className="flex items-center gap-1.5">
+      <div className="h-10 shrink-0 px-3 border-b border-zinc-800/80 bg-zinc-900/50 flex items-center justify-between gap-2 overflow-x-auto">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setAspectRatio('original')}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              aspectRatio === 'original'
+                ? 'bg-indigo-600 text-white'
+                : 'bg-zinc-800/80 text-zinc-400 hover:text-zinc-200'
+            }`}
+            title="依照影片原本的長寬比例顯示"
+          >
+            <Scan className="w-3.5 h-3.5" />
+            <span>原始比例</span>
+          </button>
           <button
             type="button"
             onClick={() => setAspectRatio('16:9')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
               aspectRatio === '16:9'
                 ? 'bg-indigo-600 text-white'
                 : 'bg-zinc-800/80 text-zinc-400 hover:text-zinc-200'
             }`}
           >
             <Monitor className="w-3.5 h-3.5" />
-            <span>16:9 橫式</span>
+            <span>16:9</span>
           </button>
           <button
             type="button"
             onClick={() => setAspectRatio('9:16')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
               aspectRatio === '9:16'
                 ? 'bg-indigo-600 text-white'
                 : 'bg-zinc-800/80 text-zinc-400 hover:text-zinc-200'
             }`}
           >
             <Smartphone className="w-3.5 h-3.5" />
-            <span>9:16 直式</span>
+            <span>9:16</span>
+          </button>
+
+          <div className="w-px h-4 bg-zinc-700/80 mx-0.5" />
+
+          <button
+            type="button"
+            onClick={() => setFitMode(fitMode === 'contain' ? 'cover' : 'contain')}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              fitMode === 'contain'
+                ? 'bg-zinc-800 text-emerald-300 border border-emerald-500/30 hover:bg-zinc-700'
+                : 'bg-zinc-800 text-amber-300 border border-amber-500/30 hover:bg-zinc-700'
+            }`}
+            title={
+              fitMode === 'contain'
+                ? '目前為完整縮放（不裁切畫面），點擊切換為填滿裁切'
+                : '目前為填滿裁切（無黑邊），點擊切換為完整縮放'
+            }
+          >
+            {fitMode === 'contain' ? (
+              <>
+                <Minimize2 className="w-3.5 h-3.5" />
+                <span>完整縮放</span>
+              </>
+            ) : (
+              <>
+                <Maximize2 className="w-3.5 h-3.5" />
+                <span>填滿裁切</span>
+              </>
+            )}
           </button>
         </div>
 
-        <div className="font-mono text-xs text-zinc-300 tabular-nums">
+        <div className="font-mono text-xs text-zinc-300 tabular-nums shrink-0 whitespace-nowrap">
           <span className="text-indigo-400 font-semibold">{formatTime(playhead)}</span>
-          <span className="text-zinc-600 mx-1.5">/</span>
+          <span className="text-zinc-600 mx-1">/</span>
           <span className="text-zinc-400">{formatTime(totalDuration)}</span>
         </div>
       </div>
 
       {/* 預覽畫布容器 */}
-      <div className="flex-1 flex items-center justify-center p-4 min-h-0 overflow-hidden bg-[radial-gradient(#27272a_1px,transparent_1px)] [background-size:16px_16px]">
+      <div
+        ref={stageRef}
+        className="flex-1 flex items-center justify-center p-4 min-h-0 min-w-0 overflow-hidden bg-[radial-gradient(#27272a_1px,transparent_1px)] [background-size:16px_16px]"
+      >
         <div
-          className={`relative bg-black rounded-lg overflow-hidden shadow-2xl border border-zinc-800 flex items-center justify-center [container-type:inline-size] ${
-            aspectRatio === '9:16'
-              ? 'h-full max-h-full aspect-[9/16]'
-              : 'w-full max-w-3xl max-h-full aspect-video'
-          }`}
+          className="relative bg-black rounded-lg overflow-hidden shadow-2xl border border-zinc-800 flex items-center justify-center shrink-0"
           style={
-            aspectRatio === '9:16'
-              ? { maxWidth: '100%' }
-              : { maxHeight: '100%' }
+            canvasWidth > 0 && canvasHeight > 0
+              ? { width: `${canvasWidth}px`, height: `${canvasHeight}px` }
+              : { width: '100%', height: '100%', maxWidth: '768px' }
           }
         >
           {activeMedia ? (
             <video
               ref={videoRef}
               playsInline
-              className="w-full h-full object-cover"
+              className={`w-full h-full block ${
+                fitMode === 'cover' ? 'object-cover' : 'object-contain'
+              }`}
               style={{ filter: videoFilter }}
             />
           ) : (
@@ -247,7 +341,7 @@ export default function PreviewPlayer({
             </div>
           )}
 
-          {/* 即時文字字幕疊加預覽 */}
+          {/* 即時文字字幕疊加預覽（字級公式與 renderSubtitleToPngBytes 完全對齊） */}
           {visibleSubtitles.map((sub) => {
             const posClass =
               sub.position === 'top'
@@ -255,6 +349,11 @@ export default function PreviewPlayer({
                 : sub.position === 'center'
                 ? 'top-1/2 -translate-y-1/2'
                 : 'bottom-[8%]';
+            const minDim = Math.min(canvasWidth || 640, canvasHeight || 360);
+            const scaledFontSize = Math.max(
+              11,
+              Math.round((minDim / 720) * (sub.fontSize || 34))
+            );
 
             return (
               <div
@@ -269,7 +368,7 @@ export default function PreviewPlayer({
                   }`}
                   style={{
                     color: sub.color || '#ffffff',
-                    fontSize: `clamp(12px, ${(sub.fontSize || 34) * (aspectRatio === '9:16' ? 0.055 : 0.065)}cqw, ${sub.fontSize || 34}px)`,
+                    fontSize: `${scaledFontSize}px`,
                     textShadow:
                       sub.bgEnabled === false
                         ? '0 2px 4px rgba(0,0,0,0.9), 0 0 2px rgba(0,0,0,0.9)'

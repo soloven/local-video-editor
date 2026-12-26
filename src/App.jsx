@@ -43,7 +43,8 @@ export default function App() {
 
   const [playhead, setPlayhead] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [aspectRatio, setAspectRatio] = useState('16:9');
+  const [aspectRatio, setAspectRatio] = useState('original');
+  const [fitMode, setFitMode] = useState('contain');
   const [masterMuted, setMasterMuted] = useState(false);
 
   const [transcodeState, setTranscodeState] = useState({
@@ -559,6 +560,8 @@ export default function App() {
           setIsPlaying={setIsPlaying}
           aspectRatio={aspectRatio}
           setAspectRatio={setAspectRatio}
+          fitMode={fitMode}
+          setFitMode={setFitMode}
           masterMuted={masterMuted}
           setMasterMuted={setMasterMuted}
         />
@@ -637,6 +640,7 @@ export default function App() {
         subtitles={subtitles}
         mediaMap={mediaMap}
         aspectRatio={aspectRatio}
+        fitMode={fitMode}
       />
     </div>
   );

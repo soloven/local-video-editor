@@ -350,6 +350,34 @@ export async function generateSampleVideo(onLog) {
 }
 
 /**
+ * 計算匯出解析度（確保寬高皆為偶數以符合 libx264 + yuv420p 要求）
+ */
+export function computeExportDimensions(aspectRatio, format, quality, firstMedia) {
+  if (aspectRatio === '9:16') {
+    if (format === 'gif') return { width: 270, height: 480 };
+    if (quality === 'sd') return { width: 480, height: 854 };
+    return { width: 720, height: 1280 };
+  }
+  if (aspectRatio === '16:9') {
+    if (format === 'gif') return { width: 480, height: 270 };
+    if (quality === 'sd') return { width: 854, height: 480 };
+    return { width: 1280, height: 720 };
+  }
+
+  // original：依首段影片原始比例等比縮放至長邊上限
+  const srcW = firstMedia?.width || 1280;
+  const srcH = firstMedia?.height || 720;
+  const maxLongEdge = format === 'gif' ? 480 : quality === 'sd' ? 854 : 1280;
+  const longEdge = Math.max(srcW, srcH);
+  const scale = Math.min(1, maxLongEdge / longEdge);
+  const toEven = (n) => Math.max(2, Math.round(n / 2) * 2);
+  return {
+    width: toEven(srcW * scale),
+    height: toEven(srcH * scale),
+  };
+}
+
+/**
  * 匯出整個剪輯專案（支援 Stream Copy 極速無損 / 完整重新編碼 MP4, WebM, GIF）
  */
 export async function exportProject({
@@ -358,6 +386,7 @@ export async function exportProject({
   subtitles,
   mediaMap,
   aspectRatio,
+  fitMode = 'contain',
   mode,
   format,
   quality = 'hd',
@@ -513,18 +542,13 @@ export async function exportProject({
       }
 
       // ===== 模式 B：完整重新編碼匯出 =====
-      let outWidth;
-      let outHeight;
-      if (format === 'gif') {
-        outWidth = aspectRatio === '9:16' ? 270 : 480;
-        outHeight = aspectRatio === '9:16' ? 480 : 270;
-      } else if (quality === 'sd') {
-        outWidth = aspectRatio === '9:16' ? 480 : 854;
-        outHeight = aspectRatio === '9:16' ? 854 : 480;
-      } else {
-        outWidth = aspectRatio === '9:16' ? 720 : 1280;
-        outHeight = aspectRatio === '9:16' ? 1280 : 720;
-      }
+      const firstMedia = segments.length > 0 ? mediaMap.get(segments[0].mediaId) : null;
+      const { width: outWidth, height: outHeight } = computeExportDimensions(
+        aspectRatio,
+        format,
+        quality,
+        firstMedia
+      );
 
       // 偵測每支來源影片是否含音軌
       onProgress?.(10, '分析來源影片音軌資訊...');
@@ -608,11 +632,21 @@ export async function exportProject({
         const trimEnd = seg.trimEnd.toFixed(3);
         const speed = seg.speed;
 
+        const scaleFilter =
+          fitMode === 'cover'
+            ? [
+                `scale=${outWidth}:${outHeight}:force_original_aspect_ratio=increase`,
+                `crop=${outWidth}:${outHeight}`,
+              ]
+            : [
+                `scale=${outWidth}:${outHeight}:force_original_aspect_ratio=decrease`,
+                `pad=${outWidth}:${outHeight}:(ow-iw)/2:(oh-ih)/2:black`,
+              ];
+
         const vChain = [
           `trim=start=${trimStart}:end=${trimEnd}`,
           `setpts=(PTS-STARTPTS)/${speed.toFixed(4)}`,
-          `scale=${outWidth}:${outHeight}:force_original_aspect_ratio=increase`,
-          `crop=${outWidth}:${outHeight}`,
+          ...scaleFilter,
           'setsar=1',
           `fps=${targetFps}`,
         ];

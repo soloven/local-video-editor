@@ -10,7 +10,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import { formatBytes, hasCustomFilters } from '../utils/timeUtils.js';
-import { exportProject } from '../services/ffmpegService.js';
+import { exportProject, computeExportDimensions } from '../services/ffmpegService.js';
 
 export default function ExportModal({
   isOpen,
@@ -20,6 +20,7 @@ export default function ExportModal({
   subtitles,
   mediaMap,
   aspectRatio,
+  fitMode = 'contain',
 }) {
   const [mode, setMode] = useState('reencode'); // 'copy' | 'reencode'
   const [format, setFormat] = useState('mp4'); // 'mp4' | 'webm' | 'gif'
@@ -33,10 +34,16 @@ export default function ExportModal({
   const [result, setResult] = useState(null); // { url, filename, size }
   const logEndRef = useRef(null);
 
+  const firstMedia = videoClips.length > 0 ? mediaMap.get(videoClips[0].mediaId) : null;
+  const hdDims = computeExportDimensions(aspectRatio, format, 'hd', firstMedia);
+  const sdDims = computeExportDimensions(aspectRatio, format, 'sd', firstMedia);
+  const ratioLabel =
+    aspectRatio === 'original' ? '原始比例' : aspectRatio;
+
   const hasEffects =
     subtitles.some((s) => (s.text || '').trim().length > 0) ||
     audioClips.some((a) => !a.muted) ||
-    aspectRatio === '9:16' ||
+    aspectRatio !== 'original' ||
     videoClips.some(
       (c) =>
         Math.abs((c.speed ?? 1) - 1) > 0.01 ||
@@ -94,6 +101,7 @@ export default function ExportModal({
         subtitles,
         mediaMap,
         aspectRatio,
+        fitMode,
         mode,
         format: mode === 'copy' ? 'mp4' : format,
         quality,
@@ -188,7 +196,7 @@ export default function ExportModal({
                   <span>完整重新編碼</span>
                 </div>
                 <p className="text-[11px] text-zinc-400 leading-relaxed">
-                  完整套用文字字幕、變速、音量、濾鏡、背景音訊與 {aspectRatio} 比例裁切。
+                  完整套用文字字幕、變速、音量、濾鏡、背景音訊與 {ratioLabel}（{fitMode === 'cover' ? '填滿裁切' : '完整縮放'}）。
                 </p>
               </button>
             </div>
@@ -197,7 +205,7 @@ export default function ExportModal({
               <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
                 <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                 <span>
-                  偵測到時間軸包含字幕、變速、濾鏡、音訊軌或 9:16 比例設定；「極速無損剪輯」<strong>不會</strong>套用這些效果。如需保留請改選「完整重新編碼」。
+                  偵測到時間軸包含字幕、變速、濾鏡、音訊軌或自訂比例設定；「極速無損剪輯」<strong>不會</strong>套用這些效果。如需保留請改選「完整重新編碼」。
                 </span>
               </div>
             )}
@@ -252,7 +260,7 @@ export default function ExportModal({
                       : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700'
                   }`}
                 >
-                  標準 HD（{aspectRatio === '9:16' ? '720×1280' : '1280×720'}）
+                  標準 HD（{hdDims.width}×{hdDims.height}）
                 </button>
                 <button
                   type="button"
@@ -264,7 +272,7 @@ export default function ExportModal({
                       : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700'
                   }`}
                 >
-                  快速 SD（{aspectRatio === '9:16' ? '480×854' : '854×480'}）
+                  快速 SD（{sdDims.width}×{sdDims.height}）
                 </button>
               </div>
             </div>

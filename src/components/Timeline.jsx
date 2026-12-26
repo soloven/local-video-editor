@@ -18,6 +18,7 @@ import {
   Undo2,
   Redo2,
   Plus,
+  Maximize2,
 } from 'lucide-react';
 import {
   clamp,
@@ -105,18 +106,73 @@ export default function Timeline({
   onDropMediaToTrack,
 }) {
   const [zoom, setZoom] = useState(60); // px per second
+  const [viewportWidth, setViewportWidth] = useState(0);
   const [dragReorderId, setDragReorderId] = useState(null);
   const [dropTargetIdx, setDropTargetIdx] = useState(null);
   const [isTrimming, setIsTrimming] = useState(false);
 
   const trackAreaRef = useRef(null);
   const dragStateRef = useRef(null);
+  const prevDurationRef = useRef(0);
 
-  const timelineSeconds = Math.max(15, Math.ceil(totalDuration + 6));
-  const timelineWidth = timelineSeconds * zoom;
+  // 追蹤時間軸可視寬度
+  useEffect(() => {
+    const el = trackAreaRef.current;
+    if (!el) return;
+    const update = () => setViewportWidth(el.clientWidth || 0);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
-  // 尺規刻度間距
-  const majorTick = zoom >= 90 ? 1 : zoom >= 45 ? 2 : 5;
+  // 計算「完整顯示整段影片」的縮放倍率與動態下限
+  const fitZoom =
+    totalDuration > 0 && viewportWidth > 100
+      ? clamp((viewportWidth - 84) / totalDuration, 2, 120)
+      : 60;
+  const minZoom = Math.min(20, Math.max(2, Math.floor(fitZoom * 0.9)));
+
+  // 初次載入長影片時自動縮放至可完整看到頭尾
+  useEffect(() => {
+    if (prevDurationRef.current === 0 && totalDuration > 0 && viewportWidth > 80) {
+      if (totalDuration * zoom > viewportWidth - 64) {
+        setZoom(fitZoom);
+        if (trackAreaRef.current) trackAreaRef.current.scrollLeft = 0;
+      }
+    }
+    prevDurationRef.current = totalDuration;
+  }, [totalDuration, viewportWidth, zoom, fitZoom]);
+
+  const handleFitAll = () => {
+    setZoom(fitZoom);
+    if (trackAreaRef.current) {
+      trackAreaRef.current.scrollTo({ left: 0, behavior: 'smooth' });
+    }
+  };
+
+  const scrollRangeIntoView = (rng) => {
+    const el = trackAreaRef.current;
+    if (!el || !rng) return;
+    const leftEdge = rng.start * zoom;
+    const rightEdge = rng.end * zoom;
+    const viewLeft = el.scrollLeft;
+    const viewRight = viewLeft + el.clientWidth;
+    if (leftEdge < viewLeft + 20 || rightEdge > viewRight - 20) {
+      const target = Math.max(0, (leftEdge + rightEdge) / 2 - el.clientWidth / 2);
+      el.scrollTo({ left: target, behavior: 'smooth' });
+    }
+  };
+
+  const timelineSeconds = Math.max(15, Math.ceil(totalDuration + 4));
+  const timelineWidth = Math.max(
+    viewportWidth,
+    Math.ceil(Math.max(totalDuration, 10) * zoom) + 72
+  );
+
+  // 自適應時間尺規刻度（避免縮小檢視長影片時標籤重疊）
+  const majorTick =
+    zoom >= 90 ? 1 : zoom >= 45 ? 2 : zoom >= 18 ? 5 : zoom >= 9 ? 10 : zoom >= 4 ? 30 : 60;
   const ticks = [];
   for (let t = 0; t <= timelineSeconds; t += majorTick) {
     ticks.push(t);
@@ -454,10 +510,24 @@ export default function Timeline({
         </div>
 
         {/* 縮放控制 */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={() => setZoom((z) => clamp(z - 15, 20, 160))}
+            onClick={handleFitAll}
+            disabled={totalDuration <= 0}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
+              totalDuration > 0
+                ? 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer'
+                : 'bg-zinc-800/40 text-zinc-600 cursor-not-allowed'
+            }`}
+            title="自動縮放時間軸以完整顯示整支影片頭尾"
+          >
+            <Maximize2 className="w-3 h-3 text-cyan-300" />
+            <span>完整顯示</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => clamp(z - Math.max(2, Math.round(z * 0.25)), minZoom, 160))}
             className="p-1 rounded text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
             title="縮小時間軸"
           >
@@ -465,16 +535,16 @@ export default function Timeline({
           </button>
           <input
             type="range"
-            min="20"
+            min={minZoom}
             max="160"
-            step="5"
-            value={zoom}
-            onChange={(e) => setZoom(parseInt(e.target.value, 10))}
+            step="1"
+            value={Math.max(minZoom, zoom)}
+            onChange={(e) => setZoom(parseFloat(e.target.value))}
             className="editor-slider w-24"
           />
           <button
             type="button"
-            onClick={() => setZoom((z) => clamp(z + 15, 20, 160))}
+            onClick={() => setZoom((z) => clamp(z + Math.max(2, Math.round(z * 0.25)), minZoom, 160))}
             className="p-1 rounded text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
             title="放大時間軸"
           >
@@ -498,6 +568,7 @@ export default function Timeline({
                     onClick={() => {
                       setActiveRangeId(rng.id);
                       setPlayhead(rng.start);
+                      scrollRangeIntoView(rng);
                     }}
                     className={`inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full text-[11px] font-mono cursor-pointer transition-all whitespace-nowrap ${
                       isActive ? palette.pillActive : palette.pillIdle

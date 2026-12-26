@@ -598,12 +598,22 @@ export async function exportProject({
       }
 
       // 建構 FFmpeg 輸入列表與索引
+      // 重要：每個 segment 各自建立獨立 -ss / -t / -i 輸入，避免重複消費同一輸入串流造成同來源兩段合併內容錯亂
       const inputArgs = [];
       let nextInputIdx = 0;
-      const videoInputIdxMap = new Map();
-      for (const [mediaId, vName] of mediaFileNameMap.entries()) {
-        inputArgs.push('-i', vName);
-        videoInputIdxMap.set(mediaId, nextInputIdx);
+      const segmentInputIdx = [];
+      for (const seg of segments) {
+        const vName = mediaFileNameMap.get(seg.mediaId);
+        const rawDur = Math.max(0.05, seg.trimEnd - seg.trimStart);
+        inputArgs.push(
+          '-ss',
+          seg.trimStart.toFixed(3),
+          '-t',
+          rawDur.toFixed(3),
+          '-i',
+          vName
+        );
+        segmentInputIdx.push(nextInputIdx);
         nextInputIdx += 1;
       }
 
@@ -627,9 +637,8 @@ export async function exportProject({
       const targetFps = format === 'gif' ? 12 : 30;
 
       segments.forEach((seg, i) => {
-        const vIdx = videoInputIdxMap.get(seg.mediaId);
-        const trimStart = seg.trimStart.toFixed(3);
-        const trimEnd = seg.trimEnd.toFixed(3);
+        const vIdx = segmentInputIdx[i];
+        const rawDur = Math.max(0.05, seg.trimEnd - seg.trimStart);
         const speed = seg.speed;
 
         const scaleFilter =
@@ -644,7 +653,7 @@ export async function exportProject({
               ];
 
         const vChain = [
-          `trim=start=${trimStart}:end=${trimEnd}`,
+          `trim=duration=${rawDur.toFixed(3)}`,
           `setpts=(PTS-STARTPTS)/${speed.toFixed(4)}`,
           ...scaleFilter,
           'setsar=1',
@@ -671,7 +680,7 @@ export async function exportProject({
 
           if (hasAud && vol > 0.001) {
             const aChain = [
-              `atrim=start=${trimStart}:end=${trimEnd}`,
+              `atrim=duration=${rawDur.toFixed(3)}`,
               'asetpts=PTS-STARTPTS',
               buildAtempoChain(speed),
               `volume=${vol.toFixed(3)}`,

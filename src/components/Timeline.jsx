@@ -8,6 +8,9 @@ import {
   Film,
   Music,
   VolumeX,
+  Link2,
+  Layers,
+  Loader2,
 } from 'lucide-react';
 import { clamp, formatTime, hasCustomFilters } from '../utils/timeUtils.js';
 
@@ -23,6 +26,10 @@ export default function Timeline({
   selectedItem,
   setSelectedItem,
   onSplitAtPlayhead,
+  onMergeAdjacent,
+  onMergeAll,
+  onMergePair,
+  isMerging,
   onDeleteSelected,
   onAddSubtitle,
   onUpdateVideoClip,
@@ -212,9 +219,9 @@ export default function Timeline({
           <button
             type="button"
             onClick={onSplitAtPlayhead}
-            disabled={segments.length === 0}
+            disabled={segments.length === 0 || isMerging}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium transition-colors ${
-              segments.length > 0
+              segments.length > 0 && !isMerging
                 ? 'bg-zinc-800 hover:bg-zinc-700 text-zinc-100 cursor-pointer'
                 : 'bg-zinc-800/40 text-zinc-600 cursor-not-allowed'
             }`}
@@ -222,6 +229,40 @@ export default function Timeline({
           >
             <Scissors className="w-3.5 h-3.5 text-indigo-400" />
             <span>分割</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onMergeAdjacent}
+            disabled={segments.length < 2 || isMerging}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium transition-colors ${
+              segments.length >= 2 && !isMerging
+                ? 'bg-zinc-800 hover:bg-cyan-600/30 text-cyan-200 border border-cyan-500/30 cursor-pointer'
+                : 'bg-zinc-800/40 text-zinc-600 cursor-not-allowed'
+            }`}
+            title="將目前選取片段與相鄰片段貼起來成一段 (M)"
+          >
+            {isMerging ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />
+            ) : (
+              <Link2 className="w-3.5 h-3.5 text-cyan-400" />
+            )}
+            <span>合併相鄰</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onMergeAll}
+            disabled={segments.length < 2 || isMerging}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium transition-colors ${
+              segments.length >= 2 && !isMerging
+                ? 'bg-zinc-800 hover:bg-indigo-600/30 text-indigo-200 border border-indigo-500/30 cursor-pointer'
+                : 'bg-zinc-800/40 text-zinc-600 cursor-not-allowed'
+            }`}
+            title="將影片軌上所有片段一次合併成一整段"
+          >
+            <Layers className="w-3.5 h-3.5 text-indigo-300" />
+            <span>全部合併</span>
           </button>
 
           <button
@@ -459,6 +500,30 @@ export default function Timeline({
                   );
                 })
               )}
+
+              {/* 接縫黏合鈕：點擊直接把左右相鄰兩段貼起來成一段 */}
+              {segments.length >= 2 &&
+                segments.slice(1).map((seg, offsetIdx) => {
+                  const rightIdx = offsetIdx + 1;
+                  const seamLeft = seg.startTime * zoom;
+                  return (
+                    <button
+                      key={`seam_${seg.id}`}
+                      type="button"
+                      disabled={isMerging}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onMergePair?.(rightIdx - 1, rightIdx);
+                      }}
+                      className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-30 w-5 h-5 rounded-full bg-zinc-900/95 hover:bg-cyan-500 text-cyan-300 hover:text-zinc-950 border border-cyan-400/70 shadow-md flex items-center justify-center transition-all hover:scale-110 cursor-pointer disabled:opacity-40"
+                      style={{ left: `${seamLeft}px` }}
+                      title="把左右兩段貼起來合併成一段"
+                    >
+                      <Link2 className="w-3 h-3" />
+                    </button>
+                  );
+                })}
             </div>
 
             {/* 文字字幕軌 */}

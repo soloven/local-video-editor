@@ -13,7 +13,7 @@ export default function TranscodeToast({ state }) {
         <div className="min-w-0 flex-1">
           <p className="text-sm font-semibold text-amber-200 flex items-center gap-1.5">
             <RefreshCw className="w-3.5 h-3.5" />
-            <span>正在自動轉換為相容 MP4</span>
+            <span>{state.title || '正在自動轉換為相容 MP4'}</span>
           </p>
           <p className="text-xs text-zinc-300 truncate mt-0.5" title={state.fileName}>
             {state.fileName}

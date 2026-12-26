@@ -11,6 +11,7 @@ import {
   loadFFmpeg,
   transcodeToCompatibleMp4,
   generateSampleVideo,
+  exportProject,
 } from './services/ffmpegService.js';
 import {
   getFileExtension,
@@ -56,9 +57,11 @@ export default function App() {
   });
   const [notice, setNotice] = useState(null); // { type: 'error'|'info'|'success', text }
   const [isGeneratingSample, setIsGeneratingSample] = useState(false);
+  const [isMerging, setIsMerging] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
   const [isWindowDragOver, setIsWindowDragOver] = useState(false);
   const dragDepthRef = useRef(0);
+  const mergeCountRef = useRef(0);
 
   const showNotice = useCallback((text, type = 'info') => {
     setNotice({ text, type });
@@ -417,6 +420,191 @@ export default function App() {
     showNotice('已成功於播放頭位置分割片段', 'success');
   }, [segments, playhead, showNotice]);
 
+  // 合併／貼合指定區間的影片片段為單一片段
+  const handleMergeVideoClips = useCallback(
+    async (startIdx, endIdx) => {
+      if (isMerging) return;
+      if (startIdx < 0 || endIdx <= startIdx || endIdx >= videoClips.length) return;
+
+      const targetClips = videoClips.slice(startIdx, endIdx + 1);
+      const first = targetClips[0];
+      const last = targetClips[targetClips.length - 1];
+
+      // 檢查是否符合「瞬間無縫還原」條件（同素材、時間連續、速度/音量/靜音/濾鏡完全相同）
+      const filtersEqual = (a, b) => {
+        const fa = a || { brightness: 0, contrast: 0, grayscale: false };
+        const fb = b || { brightness: 0, contrast: 0, grayscale: false };
+        return (
+          (fa.brightness ?? 0) === (fb.brightness ?? 0) &&
+          (fa.contrast ?? 0) === (fb.contrast ?? 0) &&
+          Boolean(fa.grayscale) === Boolean(fb.grayscale)
+        );
+      };
+
+      let canLosslessRestore = true;
+      for (let i = 0; i < targetClips.length - 1; i += 1) {
+        const curr = targetClips[i];
+        const next = targetClips[i + 1];
+        if (
+          curr.mediaId !== next.mediaId ||
+          Math.abs((curr.trimEnd ?? 0) - (next.trimStart ?? 0)) >= 0.08 ||
+          Math.abs((curr.speed ?? 1) - (next.speed ?? 1)) > 0.001 ||
+          Math.abs((curr.volume ?? 1) - (next.volume ?? 1)) > 0.001 ||
+          Boolean(curr.muted) !== Boolean(next.muted) ||
+          !filtersEqual(curr.filters, next.filters)
+        ) {
+          canLosslessRestore = false;
+          break;
+        }
+      }
+
+      if (canLosslessRestore) {
+        const mergedClip = {
+          id: generateId('vclip'),
+          mediaId: first.mediaId,
+          name: first.name,
+          sourceDuration: first.sourceDuration,
+          trimStart: first.trimStart,
+          trimEnd: last.trimEnd,
+          speed: first.speed,
+          volume: first.volume,
+          muted: first.muted,
+          filters: { ...(first.filters || { brightness: 0, contrast: 0, grayscale: false }) },
+        };
+        setVideoClips((prev) => {
+          const copy = [...prev];
+          copy.splice(startIdx, endIdx - startIdx + 1, mergedClip);
+          return copy;
+        });
+        setSelectedItem({ type: 'video', id: mergedClip.id });
+        showNotice(`已無縫合併 ${targetClips.length} 個片段成一段！`, 'success');
+        return;
+      }
+
+      // 跨區間／跨素材／不同屬性 → 透過 FFmpeg.wasm 精準合併為單一 MP4
+      if (ffmpegStatus.state !== 'ready') {
+        showNotice('FFmpeg 引擎尚未就緒，請稍候再試。', 'info');
+        return;
+      }
+
+      setIsPlaying(false);
+      setIsMerging(true);
+      setTranscodeState({
+        active: true,
+        title: '正在合併影片片段為一段',
+        fileName: `共 ${targetClips.length} 個片段`,
+        reason: '將保留各片段裁剪區間、速度、音量與濾鏡效果',
+        progress: 5,
+        message: '準備合併任務...',
+      });
+
+      try {
+        const output = await exportProject({
+          videoClips: targetClips,
+          audioClips: [],
+          subtitles: [],
+          mediaMap,
+          aspectRatio: 'original',
+          fitMode: 'contain',
+          mode: 'reencode',
+          format: 'mp4',
+          quality: 'hd',
+          onProgress: (p, msg) => {
+            setTranscodeState((prev) => ({
+              ...prev,
+              active: true,
+              progress: p,
+              message: msg || prev.message,
+            }));
+          },
+        });
+
+        mergeCountRef.current += 1;
+        const mergedFileName = `合併片段_${mergeCountRef.current}.mp4`;
+        const mergedFile = new File([output.blob], mergedFileName, { type: 'video/mp4' });
+        const mergedUrl = URL.createObjectURL(output.blob);
+        const probe = await probeVideoInBrowser(mergedUrl, 8000);
+        if (!probe.ok) {
+          URL.revokeObjectURL(mergedUrl);
+          throw new Error('合併後的影片無法正常解析，請再試一次。');
+        }
+
+        const newMedia = {
+          id: generateId('vid'),
+          kind: 'video',
+          name: mergedFileName,
+          file: mergedFile,
+          url: mergedUrl,
+          size: output.blob.size,
+          duration: probe.duration,
+          width: probe.width,
+          height: probe.height,
+          thumbnailUrl: probe.thumbnailUrl,
+          transcoded: false,
+        };
+
+        const mergedClip = {
+          id: generateId('vclip'),
+          mediaId: newMedia.id,
+          name: newMedia.name,
+          sourceDuration: newMedia.duration,
+          trimStart: 0,
+          trimEnd: newMedia.duration,
+          speed: 1,
+          volume: 1,
+          muted: false,
+          filters: { brightness: 0, contrast: 0, grayscale: false },
+        };
+
+        setMediaItems((prev) => [...prev, newMedia]);
+        setVideoClips((prev) => {
+          const copy = [...prev];
+          copy.splice(startIdx, endIdx - startIdx + 1, mergedClip);
+          return copy;
+        });
+        setSelectedItem({ type: 'video', id: mergedClip.id });
+        showNotice(`已成功將 ${targetClips.length} 個片段合併為「${mergedFileName}」！`, 'success');
+      } catch (err) {
+        showNotice(`合併失敗：${err?.message || err}`, 'error');
+      } finally {
+        setIsMerging(false);
+        setTranscodeState({
+          active: false,
+          title: '',
+          fileName: '',
+          reason: '',
+          progress: 0,
+          message: '',
+        });
+      }
+    },
+    [isMerging, videoClips, ffmpegStatus.state, mediaMap, showNotice]
+  );
+
+  const handleMergeAdjacent = useCallback(() => {
+    if (videoClips.length < 2) {
+      showNotice('時間軸至少需要 2 個影片片段才能合併。', 'info');
+      return;
+    }
+    if (selectedItem?.type === 'video') {
+      const idx = videoClips.findIndex((c) => c.id === selectedItem.id);
+      if (idx !== -1) {
+        if (idx < videoClips.length - 1) {
+          handleMergeVideoClips(idx, idx + 1);
+        } else {
+          handleMergeVideoClips(idx - 1, idx);
+        }
+        return;
+      }
+    }
+    handleMergeVideoClips(0, 1);
+  }, [videoClips, selectedItem, handleMergeVideoClips, showNotice]);
+
+  const handleMergeAll = useCallback(() => {
+    if (videoClips.length < 2) return;
+    handleMergeVideoClips(0, videoClips.length - 1);
+  }, [videoClips.length, handleMergeVideoClips]);
+
   // 新增文字字幕
   const handleAddSubtitle = useCallback(() => {
     const start = Math.max(0, playhead);
@@ -469,6 +657,9 @@ export default function App() {
       } else if (e.key === 's' || e.key === 'S') {
         e.preventDefault();
         handleSplitAtPlayhead();
+      } else if (e.key === 'm' || e.key === 'M') {
+        e.preventDefault();
+        handleMergeAdjacent();
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         if (selectedItem) {
           e.preventDefault();
@@ -486,6 +677,7 @@ export default function App() {
     playhead,
     selectedItem,
     handleSplitAtPlayhead,
+    handleMergeAdjacent,
     handleDeleteSelected,
   ]);
 
@@ -576,6 +768,9 @@ export default function App() {
           onUpdateSubtitle={handleUpdateSubtitle}
           onUpdateAudioClip={handleUpdateAudioClip}
           onSplitAtPlayhead={handleSplitAtPlayhead}
+          onMergeAdjacent={handleMergeAdjacent}
+          canMerge={videoClips.length >= 2}
+          isMerging={isMerging}
           onDeleteSelected={handleDeleteSelected}
         />
       </main>
@@ -593,6 +788,10 @@ export default function App() {
         selectedItem={selectedItem}
         setSelectedItem={setSelectedItem}
         onSplitAtPlayhead={handleSplitAtPlayhead}
+        onMergeAdjacent={handleMergeAdjacent}
+        onMergeAll={handleMergeAll}
+        onMergePair={(leftIdx, rightIdx) => handleMergeVideoClips(leftIdx, rightIdx)}
+        isMerging={isMerging}
         onDeleteSelected={handleDeleteSelected}
         onAddSubtitle={handleAddSubtitle}
         onUpdateVideoClip={handleUpdateVideoClip}

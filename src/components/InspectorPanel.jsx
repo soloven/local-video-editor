@@ -4,6 +4,7 @@ import {
   Volume2,
   VolumeX,
   Scissors,
+  Link2,
   Trash2,
   RotateCcw,
   Type,
@@ -27,6 +28,9 @@ export default function InspectorPanel({
   onUpdateSubtitle,
   onUpdateAudioClip,
   onSplitAtPlayhead,
+  onMergeAdjacent,
+  canMerge,
+  isMerging,
   onDeleteSelected,
 }) {
   if (!selectedItem) {
@@ -56,6 +60,12 @@ export default function InspectorPanel({
             <span className="text-zinc-500">播放頭分割</span>
             <kbd className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 font-mono text-[10px]">
               S
+            </kbd>
+          </div>
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-zinc-500">合併相鄰片段</span>
+            <kbd className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 font-mono text-[10px]">
+              M
             </kbd>
           </div>
           <div className="flex items-center justify-between text-[11px]">
@@ -312,22 +322,37 @@ export default function InspectorPanel({
           </div>
 
           {/* 快捷動作 */}
-          <div className="pt-2 border-t border-zinc-800/80 grid grid-cols-2 gap-2">
+          <div className="pt-2 border-t border-zinc-800/80 space-y-2">
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={onSplitAtPlayhead}
+                className="inline-flex items-center justify-center gap-1.5 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition-colors cursor-pointer"
+              >
+                <Scissors className="w-3.5 h-3.5" />
+                <span>分割</span>
+              </button>
+              <button
+                type="button"
+                onClick={onDeleteSelected}
+                className="inline-flex items-center justify-center gap-1.5 py-2 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>刪除</span>
+              </button>
+            </div>
             <button
               type="button"
-              onClick={onSplitAtPlayhead}
-              className="inline-flex items-center justify-center gap-1.5 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition-colors cursor-pointer"
+              disabled={!canMerge || isMerging}
+              onClick={onMergeAdjacent}
+              className={`w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg transition-colors ${
+                canMerge && !isMerging
+                  ? 'bg-cyan-500/15 hover:bg-cyan-600 text-cyan-200 hover:text-white border border-cyan-500/35 cursor-pointer'
+                  : 'bg-zinc-800/40 text-zinc-600 cursor-not-allowed'
+              }`}
             >
-              <Scissors className="w-3.5 h-3.5" />
-              <span>分割</span>
-            </button>
-            <button
-              type="button"
-              onClick={onDeleteSelected}
-              className="inline-flex items-center justify-center gap-1.5 py-2 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 transition-colors cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>刪除</span>
+              <Link2 className="w-3.5 h-3.5" />
+              <span>{isMerging ? '合併處理中...' : '合併相鄰片段'}</span>
             </button>
           </div>
         </div>

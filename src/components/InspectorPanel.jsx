@@ -69,11 +69,18 @@ export default function InspectorPanel({
             </kbd>
           </div>
           <div className="flex items-center justify-between text-[11px]">
-            <span className="text-zinc-500">區間選取 / 起 / 終</span>
+            <span className="text-zinc-500">新增選取區間 / 起 / 終</span>
             <div className="flex items-center gap-1">
               <kbd className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 font-mono text-[10px]">R</kbd>
               <kbd className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 font-mono text-[10px]">I</kbd>
               <kbd className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 font-mono text-[10px]">O</kbd>
+            </div>
+          </div>
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-zinc-500">回復 / 重做</span>
+            <div className="flex items-center gap-1">
+              <kbd className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 font-mono text-[10px]">Ctrl+Z</kbd>
+              <kbd className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 font-mono text-[10px]">Ctrl+Y</kbd>
             </div>
           </div>
           <div className="flex items-center justify-between text-[11px]">

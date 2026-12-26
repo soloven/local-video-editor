@@ -24,12 +24,29 @@ import {
 import {
   clamp,
   computeVideoTimeline,
-  deleteRangeClips,
+  createNextRange,
+  deleteMultipleRangesClips,
   findSegmentAtTime,
   generateId,
-  keepRangeClips,
-  splitRangeClips,
+  keepMultipleRangesClips,
+  splitMultipleRangesClips,
 } from './utils/timeUtils.js';
+
+const MAX_HISTORY = 50;
+
+function cloneSnapshot({ videoClips, subtitles, audioClips, selectionRanges, activeRangeId, mediaItems }) {
+  return {
+    videoClips: videoClips.map((c) => ({
+      ...c,
+      filters: { ...(c.filters || { brightness: 0, contrast: 0, grayscale: false }) },
+    })),
+    subtitles: subtitles.map((s) => ({ ...s })),
+    audioClips: audioClips.map((a) => ({ ...a })),
+    selectionRanges: selectionRanges.map((r) => ({ ...r })),
+    activeRangeId,
+    mediaItems: mediaItems.map((m) => ({ ...m })),
+  };
+}
 
 export default function App() {
   const [ffmpegStatus, setFfmpegStatus] = useState({
@@ -48,8 +65,11 @@ export default function App() {
 
   const [playhead, setPlayhead] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [selectionRange, setSelectionRange] = useState(null); // { start, end }
+  const [selectionRanges, setSelectionRanges] = useState([]); // [{ id, start, end }]
+  const [activeRangeId, setActiveRangeId] = useState(null);
   const [playRangeOnly, setPlayRangeOnly] = useState(false);
+  const [historyPast, setHistoryPast] = useState([]);
+  const [historyFuture, setHistoryFuture] = useState([]);
   const [aspectRatio, setAspectRatio] = useState('original');
   const [fitMode, setFitMode] = useState('contain');
   const [masterMuted, setMasterMuted] = useState(false);
@@ -68,6 +88,43 @@ export default function App() {
   const [isWindowDragOver, setIsWindowDragOver] = useState(false);
   const dragDepthRef = useRef(0);
   const mergeCountRef = useRef(0);
+  const isPointerEditingRef = useRef(false);
+  const lastContinuousPushRef = useRef(0);
+
+  // 最新狀態 Ref（供 pushHistory / Undo / Redo 穩定存取）
+  const stateRef = useRef({});
+  stateRef.current = {
+    videoClips,
+    subtitles,
+    audioClips,
+    selectionRanges,
+    activeRangeId,
+    mediaItems,
+  };
+
+  const pushHistory = useCallback(() => {
+    const snap = cloneSnapshot(stateRef.current);
+    setHistoryPast((prev) => [...prev.slice(-(MAX_HISTORY - 1)), snap]);
+    setHistoryFuture([]);
+  }, []);
+
+  const pushContinuousHistory = useCallback(() => {
+    if (isPointerEditingRef.current) return;
+    const now = Date.now();
+    if (now - lastContinuousPushRef.current > 700) {
+      pushHistory();
+    }
+    lastContinuousPushRef.current = now;
+  }, [pushHistory]);
+
+  const handleBeginEdit = useCallback(() => {
+    isPointerEditingRef.current = true;
+    pushHistory();
+  }, [pushHistory]);
+
+  const handleEndEdit = useCallback(() => {
+    isPointerEditingRef.current = false;
+  }, []);
 
   const showNotice = useCallback((text, type = 'info') => {
     setNotice({ text, type });
@@ -127,40 +184,90 @@ export default function App() {
     [videoClips]
   );
 
+  const activeRange = useMemo(
+    () => selectionRanges.find((r) => r.id === activeRangeId) || selectionRanges[0] || null,
+    [selectionRanges, activeRangeId]
+  );
+
   // 刪除素材時確保播放頭與選取區間不超過總長度
   useEffect(() => {
     if (playhead > totalDuration) {
       setPlayhead(totalDuration);
     }
     if (totalDuration <= 0.2) {
-      setSelectionRange(null);
+      if (selectionRanges.length > 0) {
+        setSelectionRanges([]);
+        setActiveRangeId(null);
+      }
       setPlayRangeOnly(false);
-    } else if (selectionRange) {
-      const clampedStart = clamp(selectionRange.start, 0, Math.max(0, totalDuration - 0.2));
-      const clampedEnd = clamp(selectionRange.end, clampedStart + 0.2, totalDuration);
-      if (clampedEnd - clampedStart < 0.19) {
-        setSelectionRange(null);
-      } else if (
-        Math.abs(clampedStart - selectionRange.start) > 0.001 ||
-        Math.abs(clampedEnd - selectionRange.end) > 0.001
-      ) {
-        setSelectionRange({ start: clampedStart, end: clampedEnd });
+    } else if (selectionRanges.length > 0) {
+      let changed = false;
+      const clamped = selectionRanges
+        .map((r) => {
+          const s = clamp(r.start, 0, Math.max(0, totalDuration - 0.2));
+          const e = clamp(r.end, s + 0.2, totalDuration);
+          if (Math.abs(s - r.start) > 0.001 || Math.abs(e - r.end) > 0.001) {
+            changed = true;
+          }
+          return { ...r, start: s, end: e };
+        })
+        .filter((r) => r.end - r.start >= 0.19);
+      if (clamped.length !== selectionRanges.length) changed = true;
+      if (changed) {
+        setSelectionRanges(clamped);
+        if (activeRangeId && !clamped.some((r) => r.id === activeRangeId)) {
+          setActiveRangeId(clamped[0]?.id ?? null);
+        }
       }
     }
-  }, [totalDuration, playhead, selectionRange]);
+  }, [totalDuration, playhead, selectionRanges, activeRangeId]);
 
-  // 播放區間模式下，抵達終點自動暫停
+  // 播放區間模式下，抵達目前作用中區間終點自動暫停
   useEffect(() => {
-    if (playRangeOnly && isPlaying && selectionRange && playhead >= selectionRange.end - 0.02) {
-      setPlayhead(selectionRange.end);
+    if (playRangeOnly && isPlaying && activeRange && playhead >= activeRange.end - 0.02) {
+      setPlayhead(activeRange.end);
       setIsPlaying(false);
       setPlayRangeOnly(false);
     }
-  }, [playRangeOnly, isPlaying, selectionRange, playhead]);
+  }, [playRangeOnly, isPlaying, activeRange, playhead]);
+
+  // 回復上一個動作（Undo）與重做（Redo）
+  const applySnapshot = useCallback((snap) => {
+    setIsPlaying(false);
+    setPlayRangeOnly(false);
+    setMediaItems(snap.mediaItems);
+    setVideoClips(snap.videoClips);
+    setSubtitles(snap.subtitles);
+    setAudioClips(snap.audioClips);
+    setSelectionRanges(snap.selectionRanges);
+    setActiveRangeId(snap.activeRangeId);
+    setSelectedItem(null);
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    if (isMerging || historyPast.length === 0) return;
+    const prevSnap = historyPast[historyPast.length - 1];
+    const currentSnap = cloneSnapshot(stateRef.current);
+    setHistoryPast((prev) => prev.slice(0, -1));
+    setHistoryFuture((prev) => [currentSnap, ...prev.slice(0, MAX_HISTORY - 1)]);
+    applySnapshot(prevSnap);
+    showNotice('已回復上一個動作', 'info');
+  }, [isMerging, historyPast, applySnapshot, showNotice]);
+
+  const handleRedo = useCallback(() => {
+    if (isMerging || historyFuture.length === 0) return;
+    const nextSnap = historyFuture[0];
+    const currentSnap = cloneSnapshot(stateRef.current);
+    setHistoryFuture((prev) => prev.slice(1));
+    setHistoryPast((prev) => [...prev.slice(-(MAX_HISTORY - 1)), currentSnap]);
+    applySnapshot(nextSnap);
+    showNotice('已重做上一個動作', 'info');
+  }, [isMerging, historyFuture, applySnapshot, showNotice]);
 
   // 新增素材至時間軸
   const handleAddToTimeline = useCallback(
     (media, insertIdx = null) => {
+      pushHistory();
       if (media.kind === 'video') {
         const clip = {
           id: generateId('vclip'),
@@ -199,7 +306,7 @@ export default function App() {
         setSelectedItem({ type: 'audio', id: ac.id });
       }
     },
-    [playhead]
+    [playhead, pushHistory]
   );
 
   // 處理檔案匯入（包含全格式偵測與自動 FFmpeg 轉檔）
@@ -353,45 +460,60 @@ export default function App() {
     }
   }, [handleFilesAdded, showNotice]);
 
-  // 刪除素材並清除時間軸上的關聯片段
+  // 刪除素材並清除時間軸上的關聯片段（保留 ObjectURL 以支援 Ctrl+Z 完整回復）
   const handleDeleteMedia = useCallback(
     (mediaId) => {
-      setMediaItems((prev) => {
-        const target = prev.find((m) => m.id === mediaId);
-        if (target?.url) URL.revokeObjectURL(target.url);
-        return prev.filter((m) => m.id !== mediaId);
-      });
+      pushHistory();
+      setMediaItems((prev) => prev.filter((m) => m.id !== mediaId));
       setVideoClips((prev) => prev.filter((c) => c.mediaId !== mediaId));
       setAudioClips((prev) => prev.filter((a) => a.mediaId !== mediaId));
       setSelectedItem(null);
     },
-    []
+    [pushHistory]
   );
 
   // 更新片段屬性
-  const handleUpdateVideoClip = useCallback((id, patch) => {
-    setVideoClips((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)));
-  }, []);
+  const handleUpdateVideoClip = useCallback(
+    (id, patch) => {
+      pushContinuousHistory();
+      setVideoClips((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)));
+    },
+    [pushContinuousHistory]
+  );
 
-  const handleUpdateSubtitle = useCallback((id, patch) => {
-    setSubtitles((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
-  }, []);
+  const handleUpdateSubtitle = useCallback(
+    (id, patch) => {
+      pushContinuousHistory();
+      setSubtitles((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+    },
+    [pushContinuousHistory]
+  );
 
-  const handleUpdateAudioClip = useCallback((id, patch) => {
-    setAudioClips((prev) => prev.map((a) => (a.id === id ? { ...a, ...patch } : a)));
-  }, []);
+  const handleUpdateAudioClip = useCallback(
+    (id, patch) => {
+      pushContinuousHistory();
+      setAudioClips((prev) => prev.map((a) => (a.id === id ? { ...a, ...patch } : a)));
+    },
+    [pushContinuousHistory]
+  );
 
   // 拖曳排序影片片段
-  const handleReorderVideoClips = useCallback((clipId, targetIdx) => {
-    setVideoClips((prev) => {
-      const fromIdx = prev.findIndex((c) => c.id === clipId);
-      if (fromIdx === -1 || fromIdx === targetIdx) return prev;
-      const copy = [...prev];
-      const [moved] = copy.splice(fromIdx, 1);
-      copy.splice(targetIdx, 0, moved);
-      return copy;
-    });
-  }, []);
+  const handleReorderVideoClips = useCallback(
+    (clipId, targetIdx) => {
+      const fromIdx = videoClips.findIndex((c) => c.id === clipId);
+      if (fromIdx === -1 || fromIdx === targetIdx) return;
+      pushHistory();
+      setVideoClips((prev) => {
+        const fi = prev.findIndex((c) => c.id === clipId);
+        if (fi === -1 || fi === targetIdx) return prev;
+        const copy = [...prev];
+        const [moved] = copy.splice(fi, 1);
+        copy.splice(targetIdx, 0, moved);
+        return copy;
+      });
+    },
+    [videoClips, pushHistory]
+  );
 
   // 從素材庫拖放至軌道
   const handleDropMediaToTrack = useCallback(
@@ -441,6 +563,7 @@ export default function App() {
       filters: { ...(segment.filters || { brightness: 0, contrast: 0, grayscale: false }) },
     };
 
+    pushHistory();
     setVideoClips((prev) => {
       const copy = [...prev];
       copy.splice(index, 1, leftClip, rightClip);
@@ -448,7 +571,7 @@ export default function App() {
     });
     setSelectedItem({ type: 'video', id: rightClip.id });
     showNotice('已成功於播放頭位置分割片段', 'success');
-  }, [segments, playhead, showNotice]);
+  }, [segments, playhead, pushHistory, showNotice]);
 
   // 合併／貼合指定區間的影片片段為單一片段
   const handleMergeVideoClips = useCallback(
@@ -489,6 +612,7 @@ export default function App() {
       }
 
       if (canLosslessRestore) {
+        pushHistory();
         const mergedClip = {
           id: generateId('vclip'),
           mediaId: first.mediaId,
@@ -586,6 +710,7 @@ export default function App() {
           filters: { brightness: 0, contrast: 0, grayscale: false },
         };
 
+        pushHistory();
         setMediaItems((prev) => [...prev, newMedia]);
         setVideoClips((prev) => {
           const copy = [...prev];
@@ -608,7 +733,7 @@ export default function App() {
         });
       }
     },
-    [isMerging, videoClips, ffmpegStatus.state, mediaMap, showNotice]
+    [isMerging, videoClips, ffmpegStatus.state, mediaMap, pushHistory, showNotice]
   );
 
   const handleMergeAdjacent = useCallback(() => {
@@ -637,6 +762,7 @@ export default function App() {
 
   // 新增文字字幕
   const handleAddSubtitle = useCallback(() => {
+    pushHistory();
     const start = Math.max(0, playhead);
     const defaultLen = 3;
     const end = totalDuration > 0 ? Math.min(Math.max(start + 0.5, totalDuration), start + defaultLen) : start + defaultLen;
@@ -652,11 +778,12 @@ export default function App() {
     };
     setSubtitles((prev) => [...prev, newSub]);
     setSelectedItem({ type: 'subtitle', id: newSub.id });
-  }, [playhead, totalDuration]);
+  }, [playhead, totalDuration, pushHistory]);
 
   // 刪除目前選取項目
   const handleDeleteSelected = useCallback(() => {
     if (!selectedItem) return;
+    pushHistory();
     if (selectedItem.type === 'video') {
       setVideoClips((prev) => prev.filter((c) => c.id !== selectedItem.id));
     } else if (selectedItem.type === 'subtitle') {
@@ -665,108 +792,176 @@ export default function App() {
       setAudioClips((prev) => prev.filter((a) => a.id !== selectedItem.id));
     }
     setSelectedItem(null);
-  }, [selectedItem]);
+  }, [selectedItem, pushHistory]);
 
-  // ===== 區間選取（起點～終點）操作 =====
-  const handleToggleRange = useCallback(() => {
+  // ===== 多區間選取（起點～終點）操作 =====
+  const handleAddRange = useCallback(() => {
     if (totalDuration < 0.3) {
       showNotice('請先加入至少一段影片才能選取區間。', 'info');
       return;
     }
-    if (selectionRange) {
-      setSelectionRange(null);
+    pushHistory();
+    const next = createNextRange(selectionRanges, playhead, totalDuration);
+    setSelectionRanges((prev) => [...prev, next]);
+    setActiveRangeId(next.id);
+    setPlayhead(next.start);
+  }, [totalDuration, selectionRanges, playhead, pushHistory, showNotice]);
+
+  const handleRemoveRange = useCallback(
+    (id) => {
+      pushHistory();
+      setSelectionRanges((prev) => {
+        const filtered = prev.filter((r) => r.id !== id);
+        if (activeRangeId === id) {
+          setActiveRangeId(filtered[0]?.id ?? null);
+        }
+        return filtered;
+      });
       setPlayRangeOnly(false);
-      return;
-    }
-    const defaultLen = Math.min(4, Math.max(1, totalDuration * 0.4));
-    const start = clamp(playhead, 0, Math.max(0, totalDuration - Math.min(defaultLen, totalDuration)));
-    const end = clamp(start + defaultLen, Math.min(totalDuration, start + 0.2), totalDuration);
-    setSelectionRange({ start, end });
-    setPlayhead(start);
-  }, [totalDuration, selectionRange, playhead, showNotice]);
+    },
+    [activeRangeId, pushHistory]
+  );
+
+  const handleClearRanges = useCallback(() => {
+    if (selectionRanges.length === 0) return;
+    pushHistory();
+    setSelectionRanges([]);
+    setActiveRangeId(null);
+    setPlayRangeOnly(false);
+  }, [selectionRanges.length, pushHistory]);
+
+  const handleUpdateRange = useCallback(
+    (id, patch) => {
+      pushContinuousHistory();
+      setSelectionRanges((prev) =>
+        prev.map((r) => (r.id === id ? { ...r, ...patch } : r))
+      );
+    },
+    [pushContinuousHistory]
+  );
 
   const handleSetRangeIn = useCallback(() => {
     if (totalDuration < 0.3) return;
     const t = clamp(playhead, 0, Math.max(0, totalDuration - 0.2));
-    setSelectionRange((prev) => {
-      if (!prev) {
-        return { start: t, end: Math.min(totalDuration, t + Math.min(3, totalDuration - t)) };
-      }
-      const nextEnd = prev.end <= t + 0.2 ? Math.min(totalDuration, t + 0.2) : prev.end;
-      return { start: t, end: nextEnd };
-    });
-  }, [totalDuration, playhead]);
+    pushHistory();
+    if (!activeRange) {
+      const next = { id: generateId('rng'), start: t, end: Math.min(totalDuration, t + Math.min(3, totalDuration - t)) };
+      setSelectionRanges([next]);
+      setActiveRangeId(next.id);
+      return;
+    }
+    const nextEnd = activeRange.end <= t + 0.2 ? Math.min(totalDuration, t + 0.2) : activeRange.end;
+    setSelectionRanges((prev) =>
+      prev.map((r) => (r.id === activeRange.id ? { ...r, start: t, end: nextEnd } : r))
+    );
+  }, [totalDuration, playhead, activeRange, pushHistory]);
 
   const handleSetRangeOut = useCallback(() => {
     if (totalDuration < 0.3) return;
     const t = clamp(playhead, 0.2, totalDuration);
-    setSelectionRange((prev) => {
-      if (!prev) {
-        return { start: Math.max(0, t - Math.min(3, t)), end: t };
-      }
-      const nextStart = prev.start >= t - 0.2 ? Math.max(0, t - 0.2) : prev.start;
-      return { start: nextStart, end: t };
-    });
-  }, [totalDuration, playhead]);
+    pushHistory();
+    if (!activeRange) {
+      const next = { id: generateId('rng'), start: Math.max(0, t - Math.min(3, t)), end: t };
+      setSelectionRanges([next]);
+      setActiveRangeId(next.id);
+      return;
+    }
+    const nextStart = activeRange.start >= t - 0.2 ? Math.max(0, t - 0.2) : activeRange.start;
+    setSelectionRanges((prev) =>
+      prev.map((r) => (r.id === activeRange.id ? { ...r, start: nextStart, end: t } : r))
+    );
+  }, [totalDuration, playhead, activeRange, pushHistory]);
 
   const handlePlayRange = useCallback(() => {
-    if (!selectionRange) return;
-    setPlayhead(selectionRange.start);
+    if (!activeRange) return;
+    setPlayhead(activeRange.start);
     setPlayRangeOnly(true);
     setIsPlaying(true);
-  }, [selectionRange]);
+  }, [activeRange]);
 
-  const handleKeepRange = useCallback(() => {
-    if (!selectionRange) return;
-    const nextClips = keepRangeClips(segments, selectionRange.start, selectionRange.end);
+  const handleKeepRanges = useCallback(() => {
+    if (!selectionRanges.length) return;
+    const nextClips = keepMultipleRangesClips(segments, selectionRanges);
     if (!nextClips.length) {
       showNotice('選取區間內沒有有效的影片內容。', 'error');
       return;
     }
+    pushHistory();
+    const count = selectionRanges.length;
     setVideoClips(nextClips);
     setSelectedItem({ type: 'video', id: nextClips[0].id });
     setPlayhead(0);
     setPlayRangeOnly(false);
-    setSelectionRange(null);
-    showNotice('已保留選取區間並裁剪前後內容！', 'success');
-  }, [selectionRange, segments, showNotice]);
+    setSelectionRanges([]);
+    setActiveRangeId(null);
+    showNotice(
+      count > 1 ? `已保留這 ${count} 個選取區間（可按 Ctrl+Z 回復）！` : '已保留選取區間（可按 Ctrl+Z 回復）！',
+      'success'
+    );
+  }, [selectionRanges, segments, pushHistory, showNotice]);
 
-  const handleDeleteRange = useCallback(() => {
-    if (!selectionRange) return;
-    const nextClips = deleteRangeClips(segments, selectionRange.start, selectionRange.end);
+  const handleDeleteRanges = useCallback(() => {
+    if (!selectionRanges.length) return;
+    const nextClips = deleteMultipleRangesClips(segments, selectionRanges, totalDuration);
     if (!nextClips.length) {
-      showNotice('不能刪除整支影片，請縮短選取區間後再試。', 'info');
+      showNotice('不能刪除整支影片，請調整選取區間後再試。', 'info');
       return;
     }
+    pushHistory();
+    const count = selectionRanges.length;
     setVideoClips(nextClips);
     setSelectedItem(null);
-    setPlayhead(Math.min(selectionRange.start, Math.max(0, totalDuration - (selectionRange.end - selectionRange.start))));
+    setPlayhead(0);
     setPlayRangeOnly(false);
-    setSelectionRange(null);
-    showNotice('已刪除選取區間並自動接起前後片段！', 'success');
-  }, [selectionRange, segments, totalDuration, showNotice]);
+    setSelectionRanges([]);
+    setActiveRangeId(null);
+    showNotice(
+      count > 1 ? `已刪除這 ${count} 個區間並自動接起（可按 Ctrl+Z 回復）！` : '已刪除選取區間（可按 Ctrl+Z 回復）！',
+      'success'
+    );
+  }, [selectionRanges, segments, totalDuration, pushHistory, showNotice]);
 
-  const handleSplitRange = useCallback(() => {
-    if (!selectionRange) return;
-    const nextClips = splitRangeClips(segments, selectionRange.start, selectionRange.end);
+  const handleSplitRanges = useCallback(() => {
+    if (!selectionRanges.length) return;
+    const nextClips = splitMultipleRangesClips(segments, selectionRanges);
     if (nextClips.length === segments.length) {
       showNotice('區間起終點已與片段邊界重疊，無需額外分割。', 'info');
       return;
     }
+    pushHistory();
     setVideoClips(nextClips);
     setPlayRangeOnly(false);
-    setSelectionRange(null);
-    showNotice('已於起點與終點切出選取區間！', 'success');
-  }, [selectionRange, segments, showNotice]);
+    setSelectionRanges([]);
+    setActiveRangeId(null);
+    showNotice('已依所有選取區間切出獨立片段（可按 Ctrl+Z 回復）！', 'success');
+  }, [selectionRanges, segments, pushHistory, showNotice]);
 
-  // 全域鍵盤快捷鍵（輸入框內不觸發）
+  // 全域鍵盤快捷鍵（輸入框內不觸發，但 Ctrl+Z / Ctrl+Y 例外）
   useEffect(() => {
     const handleKeyDown = (e) => {
+      if (showExportModal) return;
+
+      const isMod = e.ctrlKey || e.metaKey;
       const tag = e.target?.tagName?.toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) {
+      const inInput = tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable;
+
+      if (isMod && (e.key === 'z' || e.key === 'Z')) {
+        if (!inInput) {
+          e.preventDefault();
+          if (e.shiftKey) handleRedo();
+          else handleUndo();
+        }
         return;
       }
-      if (showExportModal) return;
+      if (isMod && (e.key === 'y' || e.key === 'Y')) {
+        if (!inInput) {
+          e.preventDefault();
+          handleRedo();
+        }
+        return;
+      }
+
+      if (inInput) return;
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -785,7 +980,7 @@ export default function App() {
         handleMergeAdjacent();
       } else if (e.key === 'r' || e.key === 'R') {
         e.preventDefault();
-        handleToggleRange();
+        handleAddRange();
       } else if (e.key === 'i' || e.key === 'I') {
         e.preventDefault();
         handleSetRangeIn();
@@ -808,9 +1003,11 @@ export default function App() {
     isPlaying,
     playhead,
     selectedItem,
+    handleUndo,
+    handleRedo,
     handleSplitAtPlayhead,
     handleMergeAdjacent,
-    handleToggleRange,
+    handleAddRange,
     handleSetRangeIn,
     handleSetRangeOut,
     handleDeleteSelected,
@@ -928,13 +1125,24 @@ export default function App() {
         onMergePair={(leftIdx, rightIdx) => handleMergeVideoClips(leftIdx, rightIdx)}
         isMerging={isMerging}
         onDeleteSelected={handleDeleteSelected}
-        selectionRange={selectionRange}
-        setSelectionRange={setSelectionRange}
-        onToggleRange={handleToggleRange}
+        canUndo={historyPast.length > 0 && !isMerging}
+        canRedo={historyFuture.length > 0 && !isMerging}
+        undoCount={historyPast.length}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onBeginEdit={handleBeginEdit}
+        onEndEdit={handleEndEdit}
+        selectionRanges={selectionRanges}
+        activeRangeId={activeRange?.id ?? null}
+        setActiveRangeId={setActiveRangeId}
+        onAddRange={handleAddRange}
+        onRemoveRange={handleRemoveRange}
+        onClearRanges={handleClearRanges}
+        onUpdateRange={handleUpdateRange}
         onPlayRange={handlePlayRange}
-        onKeepRange={handleKeepRange}
-        onDeleteRange={handleDeleteRange}
-        onSplitRange={handleSplitRange}
+        onKeepRanges={handleKeepRanges}
+        onDeleteRanges={handleDeleteRanges}
+        onSplitRanges={handleSplitRanges}
         onAddSubtitle={handleAddSubtitle}
         onUpdateVideoClip={handleUpdateVideoClip}
         onReorderVideoClips={handleReorderVideoClips}

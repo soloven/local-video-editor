@@ -15,8 +15,52 @@ import {
   Play,
   Crop,
   X,
+  Undo2,
+  Redo2,
+  Plus,
 } from 'lucide-react';
-import { clamp, formatTime, hasCustomFilters } from '../utils/timeUtils.js';
+import {
+  clamp,
+  computeOutsideIntervals,
+  formatTime,
+  hasCustomFilters,
+  normalizeRanges,
+} from '../utils/timeUtils.js';
+
+const RANGE_COLORS = [
+  {
+    border: 'border-cyan-400',
+    bg: 'bg-cyan-400/12',
+    bar: 'bg-cyan-500/85 hover:bg-cyan-400',
+    handle: 'bg-cyan-400 hover:bg-white',
+    pillActive: 'bg-cyan-500 text-zinc-950 font-semibold',
+    pillIdle: 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/40 hover:bg-cyan-500/25',
+  },
+  {
+    border: 'border-violet-400',
+    bg: 'bg-violet-400/12',
+    bar: 'bg-violet-500/85 hover:bg-violet-400',
+    handle: 'bg-violet-400 hover:bg-white',
+    pillActive: 'bg-violet-500 text-white font-semibold',
+    pillIdle: 'bg-violet-500/15 text-violet-200 border border-violet-500/40 hover:bg-violet-500/25',
+  },
+  {
+    border: 'border-amber-400',
+    bg: 'bg-amber-400/12',
+    bar: 'bg-amber-500/85 hover:bg-amber-400',
+    handle: 'bg-amber-400 hover:bg-white',
+    pillActive: 'bg-amber-400 text-zinc-950 font-semibold',
+    pillIdle: 'bg-amber-500/15 text-amber-200 border border-amber-500/40 hover:bg-amber-500/25',
+  },
+  {
+    border: 'border-emerald-400',
+    bg: 'bg-emerald-400/12',
+    bar: 'bg-emerald-500/85 hover:bg-emerald-400',
+    handle: 'bg-emerald-400 hover:bg-white',
+    pillActive: 'bg-emerald-400 text-zinc-950 font-semibold',
+    pillIdle: 'bg-emerald-500/15 text-emerald-200 border border-emerald-500/40 hover:bg-emerald-500/25',
+  },
+];
 
 export default function Timeline({
   segments,
@@ -35,13 +79,24 @@ export default function Timeline({
   onMergePair,
   isMerging,
   onDeleteSelected,
-  selectionRange,
-  setSelectionRange,
-  onToggleRange,
+  canUndo,
+  canRedo,
+  undoCount,
+  onUndo,
+  onRedo,
+  onBeginEdit,
+  onEndEdit,
+  selectionRanges,
+  activeRangeId,
+  setActiveRangeId,
+  onAddRange,
+  onRemoveRange,
+  onClearRanges,
+  onUpdateRange,
   onPlayRange,
-  onKeepRange,
-  onDeleteRange,
-  onSplitRange,
+  onKeepRanges,
+  onDeleteRanges,
+  onSplitRanges,
   onAddSubtitle,
   onUpdateVideoClip,
   onReorderVideoClips,
@@ -158,14 +213,14 @@ export default function Timeline({
 
       if (state.mode === 'range-start') {
         const nextStart = clamp(state.origStart + deltaSec, 0, state.origEnd - 0.2);
-        setSelectionRange({ start: nextStart, end: state.origEnd });
+        onUpdateRange(state.id, { start: nextStart, end: state.origEnd });
         setPlayhead(nextStart);
         return;
       }
 
       if (state.mode === 'range-end') {
         const nextEnd = clamp(state.origEnd + deltaSec, state.origStart + 0.2, totalDuration);
-        setSelectionRange({ start: state.origStart, end: nextEnd });
+        onUpdateRange(state.id, { start: state.origStart, end: nextEnd });
         setPlayhead(nextEnd);
         return;
       }
@@ -174,7 +229,7 @@ export default function Timeline({
         const dur = state.origEnd - state.origStart;
         const maxStart = Math.max(0, totalDuration - dur);
         const nextStart = clamp(state.origStart + deltaSec, 0, maxStart);
-        setSelectionRange({ start: nextStart, end: nextStart + dur });
+        onUpdateRange(state.id, { start: nextStart, end: nextStart + dur });
         setPlayhead(nextStart);
       }
     };
@@ -183,6 +238,7 @@ export default function Timeline({
       if (dragStateRef.current) {
         dragStateRef.current = null;
         setIsTrimming(false);
+        onEndEdit?.();
       }
     };
 
@@ -196,10 +252,11 @@ export default function Timeline({
     zoom,
     totalDuration,
     setPlayhead,
-    setSelectionRange,
+    onUpdateRange,
     onUpdateVideoClip,
     onUpdateSubtitle,
     onUpdateAudioClip,
+    onEndEdit,
   ]);
 
   const startScrub = (e) => {
@@ -214,6 +271,9 @@ export default function Timeline({
     e.stopPropagation();
     e.preventDefault();
     setIsTrimming(true);
+    if (state.mode !== 'scrub') {
+      onBeginEdit?.();
+    }
     dragStateRef.current = { ...state, startX: e.clientX };
   };
 
@@ -246,30 +306,76 @@ export default function Timeline({
     setDropTargetIdx(null);
   };
 
+  const activeRange =
+    selectionRanges.find((r) => r.id === activeRangeId) || selectionRanges[0] || null;
+  const outsideIntervals =
+    selectionRanges.length > 0 ? computeOutsideIntervals(totalDuration, selectionRanges) : [];
+  const totalSelectedSeconds = normalizeRanges(selectionRanges).reduce(
+    (sum, r) => sum + (r.end - r.start),
+    0
+  );
+
   return (
     <section
       className={`${
-        selectionRange ? 'h-72' : 'h-64'
+        selectionRanges.length > 0 ? 'h-80' : 'h-64'
       } shrink-0 border-t border-zinc-800 bg-zinc-900 flex flex-col select-none transition-[height] duration-150`}
     >
       {/* 時間軸工具列 */}
       <div className="h-10 shrink-0 px-3 border-b border-zinc-800 bg-zinc-900/95 flex items-center justify-between gap-3 overflow-x-auto">
         <div className="flex items-center gap-1.5 shrink-0">
+          {/* 回復 / 重做 */}
           <button
             type="button"
-            onClick={onToggleRange}
-            disabled={totalDuration < 0.3 || isMerging}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap ${
-              selectionRange
-                ? 'bg-cyan-500 text-zinc-950 font-semibold shadow cursor-pointer'
-                : totalDuration >= 0.3 && !isMerging
-                ? 'bg-zinc-800 hover:bg-cyan-500/20 text-cyan-200 border border-cyan-500/35 cursor-pointer'
+            onClick={onUndo}
+            disabled={!canUndo}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap ${
+              canUndo
+                ? 'bg-zinc-800 hover:bg-zinc-700 text-zinc-100 cursor-pointer'
                 : 'bg-zinc-800/40 text-zinc-600 cursor-not-allowed'
             }`}
-            title="開啟或關閉起終點區間選取區塊 (R)"
+            title={`回復上一個動作 (Ctrl+Z)${undoCount ? `・可回復 ${undoCount} 步` : ''}`}
           >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>選取區間</span>
+            <Undo2 className="w-3.5 h-3.5" />
+            <span>回復</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onRedo}
+            disabled={!canRedo}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap ${
+              canRedo
+                ? 'bg-zinc-800 hover:bg-zinc-700 text-zinc-100 cursor-pointer'
+                : 'bg-zinc-800/40 text-zinc-600 cursor-not-allowed'
+            }`}
+            title="重做 (Ctrl+Y / Ctrl+Shift+Z)"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+            <span>重做</span>
+          </button>
+
+          <div className="w-px h-4 bg-zinc-700/80 mx-0.5" />
+
+          <button
+            type="button"
+            onClick={onAddRange}
+            disabled={totalDuration < 0.3 || isMerging}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap ${
+              totalDuration >= 0.3 && !isMerging
+                ? selectionRanges.length > 0
+                  ? 'bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-500/50 cursor-pointer'
+                  : 'bg-zinc-800 hover:bg-cyan-500/20 text-cyan-200 border border-cyan-500/35 cursor-pointer'
+                : 'bg-zinc-800/40 text-zinc-600 cursor-not-allowed'
+            }`}
+            title="新增一個起終點選取區間 (R)"
+          >
+            {selectionRanges.length > 0 ? (
+              <Plus className="w-3.5 h-3.5" />
+            ) : (
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+            )}
+            <span>{selectionRanges.length > 0 ? `新增區間 (${selectionRanges.length})` : '選取區間'}</span>
           </button>
 
           <button
@@ -377,24 +483,120 @@ export default function Timeline({
         </div>
       </div>
 
-      {/* 區間選取快捷操作列（開啟時顯示） */}
-      {selectionRange && (
-        <div className="h-9 shrink-0 px-3 border-b border-cyan-500/30 bg-cyan-950/35 flex items-center justify-between gap-3 overflow-x-auto text-xs">
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="text-cyan-300 font-semibold whitespace-nowrap">選取區間</span>
-            <label className="inline-flex items-center gap-1 text-[11px] text-zinc-300">
+      {/* 多區間選取快捷操作列（有區間時顯示） */}
+      {selectionRanges.length > 0 && activeRange && (
+        <div className="shrink-0 border-b border-cyan-500/30 bg-cyan-950/30 text-xs">
+          {/* 第一行：區間膠囊列表 + 批次動作 */}
+          <div className="min-h-8 px-3 py-1 flex items-center justify-between gap-2 overflow-x-auto">
+            <div className="flex items-center gap-1.5 shrink-0">
+              {selectionRanges.map((rng, idx) => {
+                const palette = RANGE_COLORS[idx % RANGE_COLORS.length];
+                const isActive = rng.id === activeRange.id;
+                return (
+                  <div
+                    key={rng.id}
+                    onClick={() => {
+                      setActiveRangeId(rng.id);
+                      setPlayhead(rng.start);
+                    }}
+                    className={`inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full text-[11px] font-mono cursor-pointer transition-all whitespace-nowrap ${
+                      isActive ? palette.pillActive : palette.pillIdle
+                    }`}
+                    title={`點擊切換到區間 #${idx + 1}`}
+                  >
+                    <span>#{idx + 1}</span>
+                    <span className="opacity-85">
+                      {formatTime(rng.start)}–{formatTime(rng.end)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemoveRange(rng.id);
+                      }}
+                      className="p-0.5 rounded-full hover:bg-black/25 cursor-pointer"
+                      title={`移除區間 #${idx + 1}`}
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </div>
+                );
+              })}
+              <span className="text-[11px] font-mono text-zinc-400 ml-1 whitespace-nowrap">
+                共 {formatTime(totalSelectedSeconds)}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={onPlayRange}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-[11px] cursor-pointer whitespace-nowrap"
+              >
+                <Play className="w-3 h-3 text-emerald-400" />
+                <span>播放此區</span>
+              </button>
+              <button
+                type="button"
+                onClick={onKeepRanges}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-semibold text-[11px] cursor-pointer whitespace-nowrap"
+              >
+                <Crop className="w-3 h-3" />
+                <span>
+                  {selectionRanges.length > 1
+                    ? `保留這 ${selectionRanges.length} 個區間`
+                    : '保留區間'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={onDeleteRanges}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-600 text-rose-200 hover:text-white border border-rose-500/40 text-[11px] cursor-pointer whitespace-nowrap"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>
+                  {selectionRanges.length > 1
+                    ? `刪除這 ${selectionRanges.length} 個區間`
+                    : '刪除區間'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={onSplitRanges}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] cursor-pointer whitespace-nowrap"
+              >
+                <Scissors className="w-3 h-3 text-indigo-300" />
+                <span>切出區間</span>
+              </button>
+              <button
+                type="button"
+                onClick={onClearRanges}
+                className="px-1.5 py-0.5 rounded text-[11px] text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer whitespace-nowrap"
+                title="清除所有選取區間"
+              >
+                清除
+              </button>
+            </div>
+          </div>
+
+          {/* 第二行：目前作用中區間的數值微調 */}
+          <div className="h-7 px-3 border-t border-cyan-500/15 bg-zinc-950/40 flex items-center gap-2 text-[11px] overflow-x-auto">
+            <span className="text-zinc-400 whitespace-nowrap">
+              微調區間 #{selectionRanges.findIndex((r) => r.id === activeRange.id) + 1}：
+            </span>
+            <label className="inline-flex items-center gap-1 text-zinc-300">
               <span className="text-cyan-400">起</span>
               <input
                 type="number"
                 step="0.1"
                 min="0"
-                max={Math.max(0, selectionRange.end - 0.2).toFixed(2)}
-                value={Number(selectionRange.start.toFixed(2))}
+                max={Math.max(0, activeRange.end - 0.2).toFixed(2)}
+                value={Number(activeRange.start.toFixed(2))}
                 onChange={(e) => {
                   const val = parseFloat(e.target.value);
                   if (Number.isFinite(val)) {
-                    const nextStart = clamp(val, 0, selectionRange.end - 0.2);
-                    setSelectionRange({ start: nextStart, end: selectionRange.end });
+                    const nextStart = clamp(val, 0, activeRange.end - 0.2);
+                    onUpdateRange(activeRange.id, { start: nextStart, end: activeRange.end });
                     setPlayhead(nextStart);
                   }
                 }}
@@ -402,71 +604,28 @@ export default function Timeline({
               />
             </label>
             <span className="text-zinc-500">～</span>
-            <label className="inline-flex items-center gap-1 text-[11px] text-zinc-300">
+            <label className="inline-flex items-center gap-1 text-zinc-300">
               <span className="text-cyan-400">終</span>
               <input
                 type="number"
                 step="0.1"
-                min={(selectionRange.start + 0.2).toFixed(2)}
+                min={(activeRange.start + 0.2).toFixed(2)}
                 max={totalDuration.toFixed(2)}
-                value={Number(selectionRange.end.toFixed(2))}
+                value={Number(activeRange.end.toFixed(2))}
                 onChange={(e) => {
                   const val = parseFloat(e.target.value);
                   if (Number.isFinite(val)) {
-                    const nextEnd = clamp(val, selectionRange.start + 0.2, totalDuration);
-                    setSelectionRange({ start: selectionRange.start, end: nextEnd });
+                    const nextEnd = clamp(val, activeRange.start + 0.2, totalDuration);
+                    onUpdateRange(activeRange.id, { start: activeRange.start, end: nextEnd });
                     setPlayhead(nextEnd);
                   }
                 }}
                 className="w-16 bg-zinc-950 border border-cyan-500/40 rounded px-1.5 py-0.5 text-[11px] font-mono text-zinc-100 focus:outline-none focus:border-cyan-400"
               />
             </label>
-            <span className="font-mono text-[11px] text-cyan-200 bg-cyan-500/15 px-1.5 py-0.5 rounded border border-cyan-500/30 whitespace-nowrap">
-              長 {formatTime(selectionRange.end - selectionRange.start)}
+            <span className="font-mono text-cyan-200 whitespace-nowrap">
+              （長 {formatTime(activeRange.end - activeRange.start)}）
             </span>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={onPlayRange}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-[11px] cursor-pointer whitespace-nowrap"
-            >
-              <Play className="w-3 h-3 text-emerald-400" />
-              <span>播放區間</span>
-            </button>
-            <button
-              type="button"
-              onClick={onKeepRange}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-semibold text-[11px] cursor-pointer whitespace-nowrap"
-            >
-              <Crop className="w-3 h-3" />
-              <span>保留區間</span>
-            </button>
-            <button
-              type="button"
-              onClick={onDeleteRange}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-600 text-rose-200 hover:text-white border border-rose-500/40 text-[11px] cursor-pointer whitespace-nowrap"
-            >
-              <Trash2 className="w-3 h-3" />
-              <span>刪除區間</span>
-            </button>
-            <button
-              type="button"
-              onClick={onSplitRange}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] cursor-pointer whitespace-nowrap"
-            >
-              <Scissors className="w-3 h-3 text-indigo-300" />
-              <span>切出此段</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSelectionRange(null)}
-              className="p-1 rounded text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
-              title="取消選取區間"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
           </div>
         </div>
       )}
@@ -814,85 +973,99 @@ export default function Timeline({
               )}
             </div>
 
-            {/* 區間選取可視化區塊（起點手把、終點手把、中間平移） */}
-            {selectionRange && totalDuration > 0 && (
+            {/* 多區間選取可視化區塊（各自獨立起終點手把與中間平移） */}
+            {selectionRanges.length > 0 && totalDuration > 0 && (
               <>
-                {/* 區塊外左側暗幕 */}
-                <div
-                  className="pointer-events-none absolute top-0 bg-black/55 z-[15]"
-                  style={{ left: 0, width: `${Math.max(0, selectionRange.start * zoom)}px`, height: '92px' }}
-                />
-                {/* 區塊外右側暗幕 */}
-                <div
-                  className="pointer-events-none absolute top-0 bg-black/55 z-[15]"
-                  style={{
-                    left: `${selectionRange.end * zoom}px`,
-                    width: `${Math.max(0, (totalDuration - selectionRange.end) * zoom)}px`,
-                    height: '92px',
-                  }}
-                />
-                {/* 可選取區塊外框與互動區 */}
-                <div
-                  className="absolute top-0 border-y-2 border-cyan-400 bg-cyan-400/10 z-[25] pointer-events-none"
-                  style={{
-                    left: `${selectionRange.start * zoom}px`,
-                    width: `${Math.max(12, (selectionRange.end - selectionRange.start) * zoom)}px`,
-                    height: '92px',
-                  }}
-                >
-                  {/* 尺規頂部中間平移握把條 */}
+                {/* 所有未被選中區域的柔和暗幕 */}
+                {outsideIntervals.map((gap, idx) => (
                   <div
-                    onPointerDown={(e) => {
-                      setIsPlaying(false);
-                      beginDragAction(e, {
-                        mode: 'range-move',
-                        origStart: selectionRange.start,
-                        origEnd: selectionRange.end,
-                      });
+                    key={`gap_${idx}`}
+                    className="pointer-events-none absolute top-0 bg-black/55 z-[15]"
+                    style={{
+                      left: `${gap.start * zoom}px`,
+                      width: `${Math.max(0, (gap.end - gap.start) * zoom)}px`,
+                      height: '92px',
                     }}
-                    className="pointer-events-auto absolute top-0 left-2.5 right-2.5 h-6 bg-cyan-500/80 hover:bg-cyan-400 text-zinc-950 flex items-center justify-center text-[10px] font-mono font-bold cursor-grab active:cursor-grabbing rounded-b shadow overflow-hidden whitespace-nowrap"
-                    title="按住左右平移選取區間（保持長度不變）"
-                    data-testid="range-move-bar"
-                  >
-                    {formatTime(selectionRange.end - selectionRange.start)}
-                  </div>
+                  />
+                ))}
 
-                  {/* 左側「起點」伸縮手把 */}
-                  <div
-                    onPointerDown={(e) => {
-                      setIsPlaying(false);
-                      beginDragAction(e, {
-                        mode: 'range-start',
-                        origStart: selectionRange.start,
-                        origEnd: selectionRange.end,
-                      });
-                    }}
-                    className="pointer-events-auto absolute top-0 bottom-0 -left-1.5 w-3 bg-cyan-400 hover:bg-white cursor-ew-resize flex flex-col items-center justify-start pt-0.5 rounded-l shadow-md"
-                    title="拖曳調整起點"
-                    data-testid="range-start-handle"
-                  >
-                    <span className="text-[8px] font-bold text-zinc-950 leading-none">起</span>
-                    <div className="w-0.5 h-6 bg-zinc-950/70 rounded-full mt-5" />
-                  </div>
+                {/* 各個選取區間區塊 */}
+                {selectionRanges.map((rng, idx) => {
+                  const palette = RANGE_COLORS[idx % RANGE_COLORS.length];
+                  const isActive = activeRange && rng.id === activeRange.id;
+                  return (
+                    <div
+                      key={rng.id}
+                      className={`absolute top-0 border-y-2 ${palette.border} ${palette.bg} pointer-events-none ${
+                        isActive ? 'z-[27] ring-1 ring-white/40' : 'z-[22] opacity-90'
+                      }`}
+                      style={{
+                        left: `${rng.start * zoom}px`,
+                        width: `${Math.max(12, (rng.end - rng.start) * zoom)}px`,
+                        height: '92px',
+                      }}
+                    >
+                      {/* 尺規頂部中間平移握把條 */}
+                      <div
+                        onPointerDown={(e) => {
+                          setIsPlaying(false);
+                          setActiveRangeId(rng.id);
+                          beginDragAction(e, {
+                            mode: 'range-move',
+                            id: rng.id,
+                            origStart: rng.start,
+                            origEnd: rng.end,
+                          });
+                        }}
+                        className={`pointer-events-auto absolute top-0 left-2.5 right-2.5 h-6 ${palette.bar} text-zinc-950 flex items-center justify-center text-[10px] font-mono font-bold cursor-grab active:cursor-grabbing rounded-b shadow overflow-hidden whitespace-nowrap px-1`}
+                        title={`區間 #${idx + 1}：按住左右平移（保持長度不變）`}
+                        data-testid={`range-move-bar-${idx}`}
+                      >
+                        #{idx + 1} {formatTime(rng.end - rng.start)}
+                      </div>
 
-                  {/* 右側「終點」伸縮手把 */}
-                  <div
-                    onPointerDown={(e) => {
-                      setIsPlaying(false);
-                      beginDragAction(e, {
-                        mode: 'range-end',
-                        origStart: selectionRange.start,
-                        origEnd: selectionRange.end,
-                      });
-                    }}
-                    className="pointer-events-auto absolute top-0 bottom-0 -right-1.5 w-3 bg-cyan-400 hover:bg-white cursor-ew-resize flex flex-col items-center justify-start pt-0.5 rounded-r shadow-md"
-                    title="拖曳調整終點"
-                    data-testid="range-end-handle"
-                  >
-                    <span className="text-[8px] font-bold text-zinc-950 leading-none">終</span>
-                    <div className="w-0.5 h-6 bg-zinc-950/70 rounded-full mt-5" />
-                  </div>
-                </div>
+                      {/* 左側「起點」伸縮手把 */}
+                      <div
+                        onPointerDown={(e) => {
+                          setIsPlaying(false);
+                          setActiveRangeId(rng.id);
+                          beginDragAction(e, {
+                            mode: 'range-start',
+                            id: rng.id,
+                            origStart: rng.start,
+                            origEnd: rng.end,
+                          });
+                        }}
+                        className={`pointer-events-auto absolute top-0 bottom-0 -left-1.5 w-3 ${palette.handle} cursor-ew-resize flex flex-col items-center justify-start pt-0.5 rounded-l shadow-md`}
+                        title={`拖曳調整區間 #${idx + 1} 起點`}
+                        data-testid={`range-start-handle-${idx}`}
+                      >
+                        <span className="text-[8px] font-bold text-zinc-950 leading-none">起</span>
+                        <div className="w-0.5 h-6 bg-zinc-950/70 rounded-full mt-5" />
+                      </div>
+
+                      {/* 右側「終點」伸縮手把 */}
+                      <div
+                        onPointerDown={(e) => {
+                          setIsPlaying(false);
+                          setActiveRangeId(rng.id);
+                          beginDragAction(e, {
+                            mode: 'range-end',
+                            id: rng.id,
+                            origStart: rng.start,
+                            origEnd: rng.end,
+                          });
+                        }}
+                        className={`pointer-events-auto absolute top-0 bottom-0 -right-1.5 w-3 ${palette.handle} cursor-ew-resize flex flex-col items-center justify-start pt-0.5 rounded-r shadow-md`}
+                        title={`拖曳調整區間 #${idx + 1} 終點`}
+                        data-testid={`range-end-handle-${idx}`}
+                      >
+                        <span className="text-[8px] font-bold text-zinc-950 leading-none">終</span>
+                        <div className="w-0.5 h-6 bg-zinc-950/70 rounded-full mt-5" />
+                      </div>
+                    </div>
+                  );
+                })}
               </>
             )}
 

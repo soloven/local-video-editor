@@ -8,6 +8,7 @@ const crossOriginHeaders = {
 };
 
 export default defineConfig({
+  base: process.env.GITHUB_ACTIONS ? '/local-video-editor/' : '/',
   plugins: [react(), tailwindcss()],
   optimizeDeps: {
     exclude: ['@ffmpeg/ffmpeg', '@ffmpeg/util'],

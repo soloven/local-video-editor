@@ -87,13 +87,14 @@ export async function loadFFmpeg(onProgress, onLog) {
         }
       });
 
+      const base = import.meta.env.BASE_URL || '/';
       onProgress?.(12, '下載 FFmpeg 核心腳本...');
-      const coreJsBytes = await fetchWithProgress('/ffmpeg/ffmpeg-core.js', (p) => {
+      const coreJsBytes = await fetchWithProgress(`${base}ffmpeg/ffmpeg-core.js`, (p) => {
         onProgress?.(Math.round(12 + p * 8), '下載 FFmpeg 核心腳本...');
       });
 
       onProgress?.(20, '下載 FFmpeg WebAssembly 引擎...');
-      const coreWasmBytes = await fetchWithProgress('/ffmpeg/ffmpeg-core.wasm', (p) => {
+      const coreWasmBytes = await fetchWithProgress(`${base}ffmpeg/ffmpeg-core.wasm`, (p) => {
         onProgress?.(Math.round(20 + p * 68), `下載 FFmpeg WASM 核心 (${Math.round(p * 100)}%)`);
       });
 
